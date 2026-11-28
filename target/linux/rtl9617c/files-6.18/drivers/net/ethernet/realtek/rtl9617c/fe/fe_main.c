@@ -15,6 +15,7 @@
 #include <linux/rhashtable.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/soc/realtek/rtl9617c-fe-audit.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/uaccess.h>
@@ -2014,6 +2015,100 @@ static int rtl_fe_police_bind(struct rtl_fe *fe, struct rtl_fe_rule *data,
 	return rtl_fe_hostpol_bind(fe, data, flow);
 }
 
+static rtl_fe_audit_lookup_fn __rcu rtl_fe_audit_hook;
+static DEFINE_MUTEX(rtl_fe_audit_hook_lock);
+
+int rtl_fe_register_audit_hook(rtl_fe_audit_lookup_fn fn)
+{
+	if (!fn)
+		return -EINVAL;
+	mutex_lock(&rtl_fe_audit_hook_lock);
+	rcu_assign_pointer(rtl_fe_audit_hook, fn);
+	mutex_unlock(&rtl_fe_audit_hook_lock);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(rtl_fe_register_audit_hook);
+
+void rtl_fe_unregister_audit_hook(rtl_fe_audit_lookup_fn fn)
+{
+	mutex_lock(&rtl_fe_audit_hook_lock);
+	if (rcu_dereference_protected(rtl_fe_audit_hook,
+				      lockdep_is_held(&rtl_fe_audit_hook_lock)) == fn)
+		rcu_assign_pointer(rtl_fe_audit_hook, NULL);
+	mutex_unlock(&rtl_fe_audit_hook_lock);
+	synchronize_rcu();
+}
+EXPORT_SYMBOL_GPL(rtl_fe_unregister_audit_hook);
+
+static void rtl_fe_audit_bind(struct rtl_fe *fe, const struct rtl_fe_rule *data,
+			      struct rtl_fe_flow *flow)
+{
+	struct rtl_fe_audit_tuple t;
+	rtl_fe_audit_lookup_fn fn;
+	int grp = 0;
+	unsigned int i;
+
+	if (!fe->te || !rtl_te_audit_is_enabled(fe->te) ||
+	    data->kind == RTL_FE_RULE_BRIDGE)
+		return;
+
+	memset(&t, 0, sizeof(t));
+	t.family = (data->kind == RTL_FE_RULE_IPV6) ? AF_INET6 : AF_INET;
+	t.proto = data->key.protocol;
+	t.cos = data->action.cos;
+	t.uplink = (data->input->source != FE_SOURCE_PON);
+
+	if (t.uplink) {
+		t.sport = htons(data->key.source_port);
+		t.dport = htons(data->key.destination_port);
+		if (t.family == AF_INET) {
+			t.ip.v4.src = htonl(data->key.source[3]);
+			t.ip.v4.dst = htonl(data->key.destination[3]);
+		} else {
+			for (i = 0; i < 4; i++) {
+				t.ip.v6.src.s6_addr32[i] = htonl(data->key.source[i]);
+				t.ip.v6.dst.s6_addr32[i] = htonl(data->key.destination[i]);
+			}
+		}
+	} else {
+		/* Reply flow (WAN -> LAN): reverse into canonical LAN->remote 5-tuple,
+		 * undoing SNAT/NAPT6 via the DNAT destination translation fields.
+		 */
+		bool dnat = data->action.translate && data->action.translate_destination;
+
+		t.dport = htons(data->key.source_port);
+		t.sport = htons((dnat && data->action.port) ?
+				data->action.port : data->key.destination_port);
+		if (t.family == AF_INET) {
+			t.ip.v4.src = htonl(dnat ? data->action.address :
+						   data->key.destination[3]);
+			t.ip.v4.dst = htonl(data->key.source[3]);
+		} else {
+			for (i = 0; i < 4; i++) {
+				t.ip.v6.src.s6_addr32[i] =
+					htonl((dnat && data->action.translate_ipv6) ?
+					      data->action.address6[i] :
+					      data->key.destination[i]);
+				t.ip.v6.dst.s6_addr32[i] = htonl(data->key.source[i]);
+			}
+		}
+	}
+
+	rcu_read_lock();
+	fn = rcu_dereference(rtl_fe_audit_hook);
+	if (fn)
+		grp = fn(&t);
+	rcu_read_unlock();
+
+	if (grp < 0)
+		return;
+	if (grp == 0 || grp >= (int)RTL_TE_AUDIT_GROUPS)
+		grp = RTL_FE_AUDIT_GRP_OTHER;
+
+	flow->pol2_slot = t.uplink ? (u8)grp : (u8)(RTL_TE_AUDIT_GROUPS + grp);
+	flow->pol2_bound = true;
+}
+
 static u16 rtl_fe_tunnel_busy_phys_mask(const struct rtl_fe *fe)
 {
 	u16 mask = 0;
@@ -2292,6 +2387,7 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 	ret = rtl_fe_police_bind(fe, data, flow);
 	if (ret)
 		goto rollback;
+	rtl_fe_audit_bind(fe, data, flow);
 
 	data->action.mac_da_index = flow->destination_index;
 	data->action.egress_interface =
@@ -2319,6 +2415,23 @@ int rtl_fe_install(struct rtl_fe_port *port, struct rtl_fe_rule *data,
 		rtl_fe_action_set_mode(action, RTL_FE_POL_EN, 1,
 				       fe->napt6_active);
 		rtl_fe_action_set_mode(action, RTL_FE_POL_ID, flow->pol_slot,
+				       fe->napt6_active);
+	} else if (flow->pol2_bound && fe->te &&
+		   rtl_te_audit_use_pol1_dummy(fe->te)) {
+		rtl_fe_action_set_mode(action, RTL_FE_POL_VLD, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL_EN, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL_ID,
+				       RTL_TE_AUDIT_DUMMY_POL1,
+				       fe->napt6_active);
+	}
+	if (flow->pol2_bound) {
+		rtl_fe_action_set_mode(action, RTL_FE_POL_VLD, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL2_ID_EN, 1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(action, RTL_FE_POL2_ID, flow->pol2_slot,
 				       fe->napt6_active);
 	}
 	((__le32 *)fe->memory)[index] = cpu_to_le32(crc32);
@@ -2791,12 +2904,20 @@ static int rtl_fe_hostpol_rebind_flow(struct rtl_fe *fe,
 	slot = (__le32 *)(fe->memory + RTL_FE_ACTION_OFFSET +
 			  flow->hash_index * RTL_FE_ACTION_BYTES);
 	memcpy(words, slot, sizeof(words));
-	rtl_fe_action_set_mode(words, RTL_FE_POL_VLD, want_bound,
-			       fe->napt6_active);
-	rtl_fe_action_set_mode(words, RTL_FE_POL_EN, want_bound,
-			       fe->napt6_active);
-	rtl_fe_action_set_mode(words, RTL_FE_POL_ID, want_slot,
-			       fe->napt6_active);
+	{
+		bool dummy_pol1 = !want_bound && flow->pol2_bound &&
+				  fe->te && rtl_te_audit_use_pol1_dummy(fe->te);
+
+		rtl_fe_action_set_mode(words, RTL_FE_POL_VLD,
+				       want_bound || flow->pol2_bound,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(words, RTL_FE_POL_EN,
+				       want_bound || dummy_pol1,
+				       fe->napt6_active);
+		rtl_fe_action_set_mode(words, RTL_FE_POL_ID,
+				       dummy_pol1 ? RTL_TE_AUDIT_DUMMY_POL1 : want_slot,
+				       fe->napt6_active);
+	}
 	memcpy(slot, words, sizeof(words));
 	dma_wmb();
 
@@ -2939,6 +3060,8 @@ static int rtl_fe_flows_show(struct seq_file *s, void *unused)
 			   flow->cos_set, flow->protocol, flow->packets,
 			   flow->bytes, flow->learned, flow->deleting,
 			   rtl_fe_flow_pol_id(flow), flow->pol_host);
+		if (flow->pol2_bound)
+			seq_printf(s, " pol2=%u", flow->pol2_slot);
 		if (flow->mcast)
 			seq_printf(s, " mce=%u", flow->mcast_hw_index);
 		if (flow->tunnel_owned)

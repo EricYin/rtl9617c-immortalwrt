@@ -151,6 +151,11 @@ struct rtl_fe_flow {
 	 */
 	bool pol_host;
 	bool pol_bound;
+	/* L3TE POL2 hardware audit group slot (1..31 UL, 33..63 DL); orthogonal
+	 * to POL1 host/flow policing so both can run concurrently on one flow.
+	 */
+	u8 pol2_slot;
+	bool pol2_bound;
 	bool tunnel_owned;
 	u8 dual_index;
 	u16 l2tp_alt_sport;
