@@ -265,7 +265,7 @@
 	tx-disable-gpios = <&gpio_bank0 15 GPIO_ACTIVE_HIGH>;
 	realtek,burst-polarity = <0>;
 	realtek,los-invert = <0>;
-	realtek,uni-ports = /bits/ 8 <3 2 1 0>;
+	realtek,uni-ports = /bits/ 8 <4 2 1 0>;
 };
 
 &qspi {
