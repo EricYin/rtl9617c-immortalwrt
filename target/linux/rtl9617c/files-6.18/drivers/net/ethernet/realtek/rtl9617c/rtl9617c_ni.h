@@ -49,6 +49,16 @@ int rtl9617c_ni_register_tx_hook(rtl9617c_ni_tx_hook_t fn,
 				 rtl9617c_ni_dma_reset_cb_t on_dma_reset);
 void rtl9617c_ni_unregister_tx_hook(rtl9617c_ni_tx_hook_t fn);
 
+/*
+ * Direct L3QM CPU_EPP_FIFO RX ring setup for PE0 (core=0, CPU port 4, LDPID 0x14,
+ * EQ3+EQ13) and PE1 (core=1, CPU port 5, LDPID 0x15, EQ14+EQ15).
+ * rx_pool_dma must be 1 MiB (512 x 2 KiB) 32-bit coherent DMA; epp_ring_dma
+ * must be 8 KiB (8 VoQs x 1024B) 32-bit coherent DMA.
+ */
+int rtl9617c_ni_pe_rx_setup(unsigned int core, dma_addr_t rx_pool_dma,
+			    size_t rx_pool_size, dma_addr_t epp_ring_dma);
+void rtl9617c_ni_pe_rx_teardown(unsigned int core);
+
 int rtl9617c_ni_open(struct device *dev);
 void rtl9617c_ni_close(struct device *dev, struct net_device *owner);
 netdev_tx_t rtl9617c_ni_transmit(struct device *dev, struct net_device *owner,

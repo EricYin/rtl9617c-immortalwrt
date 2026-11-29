@@ -37,6 +37,7 @@
 #define FE_SOURCE_PON			7
 
 struct rtl_fe_bridge;
+struct rtl_fe_cls_state;
 struct rtl_fe_mcast;
 struct rtl_fe_napt6;
 struct rtl_fe_tunnel;
@@ -127,6 +128,7 @@ struct rtl_fe_flow {
 	u32 packets;
 	bool learned;
 	bool cos_set;
+	bool deep_queue;
 	unsigned int bridge_index;
 	unsigned int bridge_ingress;
 	unsigned int bridge_egress;
@@ -159,6 +161,7 @@ struct rtl_fe_flow {
 	bool tunnel_owned;
 	u8 dual_index;
 	u16 l2tp_alt_sport;
+	bool mirror_flow;
 	bool counted;
 	bool hashed;
 	bool published;
@@ -207,6 +210,7 @@ struct rtl_fe_rule {
 	u16 tunnel_sid;
 	u16 tunnel_peer_tid;
 	u16 tunnel_peer_sid;
+	u32 tunnel_vni;
 	u32 tunnel_gre_seq;
 	u32 tunnel_gre_ack;
 	u8 tunnel_src[16];
@@ -245,6 +249,7 @@ struct rtl_fe {
 	bool dual_hdr_active;
 	bool lan_deepq;
 	bool mirror_enabled;
+	bool mirror_selective;
 	u8 mirror_arg0;
 	u8 mirror_arg1;
 	u8 mirror_arg2;
@@ -273,6 +278,7 @@ struct rtl_fe {
 	struct rtl_itu_paths *itu_paths;
 	struct net_device *itu_netdev;
 	struct rtl_fe_bridge *bridge;
+	struct rtl_fe_cls_state *cls;
 	struct rtl_fe_mcast *mcast;
 	struct rtl_fe_napt6 *napt6;
 	struct rtl_fe_tunnel *tunnel;
@@ -318,7 +324,8 @@ static inline bool rtl_fe_use_deep_queue(const struct rtl_fe *fe,
 {
 	if (out->destination >= FE_DEEPQ_DEST)
 		return true;
-	return fe->lan_deepq && in->source == FE_SOURCE_PON &&
+	return fe->lan_deepq &&
+	       (in->source == FE_SOURCE_PON || rtl_fe_is_lan_dest(in->source)) &&
 	       rtl_fe_is_lan_dest(out->destination);
 }
 

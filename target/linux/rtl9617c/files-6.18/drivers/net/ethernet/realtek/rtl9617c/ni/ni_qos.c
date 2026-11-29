@@ -100,8 +100,10 @@ void rtl_ni_fc_ext_init(struct rtl9617c_ni *ni)
 
 	/* Note: L2TE_CB_GLB_THRSH (0x2dcc) & L2TE_FC_GLB_TIMER (0x2914) stay
 	 * at ni_main.c DEEPQ / GLB_TIMER settings.
+	 * Program all 5 GE/SerDes ports (0..4, covering TYFZA1 2.5G on port 4)
+	 * as well as XGE6 (PT1500-H10 2.5G on port 6).
 	 */
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < RTL_NI_GE_PORTS; i++)
 		rtl_ni_write(ni, RTL_NI_RXMUX_FC_THRSH(i),
 			     RXMUX_FC_THRSH_SDK_DFT);
 
@@ -312,8 +314,8 @@ static int l2te_port_shaper_set(struct rtl9617c_ni *ni, unsigned int port_id,
 	if (port_id > 15)
 		return -EINVAL;
 
-	rate_m = min_t(u64, div_u64(rate_kbps, 500ULL), 0xffffU);
-	rate_k = min_t(u64, rate_kbps - (u64)rate_m * 500ULL, 0x3ffU);
+	rate_m = min_t(u64, div_u64(rate_kbps, 1000ULL), 0xffffU);
+	rate_k = min_t(u64, rate_kbps - (u64)rate_m * 1000ULL, 0x3ffU);
 	min_bs = max_t(u32, 1U, (rate_m + 511U) >> 9);
 	bs = clamp_t(u32, DIV_ROUND_UP(burst_bytes ?: 4096U, 256U),
 		     min_bs, 0xfffU);
@@ -348,10 +350,10 @@ static int l2te_port_policer_set(struct rtl9617c_ni *ni, unsigned int port_id,
 	if (port_id > 15)
 		return -EINVAL;
 
-	cir_m = min_t(u64, div_u64(cir_kbps, 500ULL), 0xffffU);
-	cir_k = min_t(u64, cir_kbps - (u64)cir_m * 500ULL, 0x3ffU);
-	pir_m = min_t(u64, div_u64(pir_kbps, 500ULL), 0xffffU);
-	pir_k = min_t(u64, pir_kbps - (u64)pir_m * 500ULL, 0x3ffU);
+	cir_m = min_t(u64, div_u64(cir_kbps, 1000ULL), 0xffffU);
+	cir_k = min_t(u64, cir_kbps - (u64)cir_m * 1000ULL, 0x3ffU);
+	pir_m = min_t(u64, div_u64(pir_kbps, 1000ULL), 0xffffU);
+	pir_k = min_t(u64, pir_kbps - (u64)pir_m * 1000ULL, 0x3ffU);
 	min_bs = max_t(u32, 1U, (max(cir_m, pir_m) + 511U) >> 9);
 	cbs = clamp_t(u32, DIV_ROUND_UP(burst_bytes ?: 4096U, 256U),
 		      min_bs, 0xfffU);
@@ -379,7 +381,8 @@ static int l2te_port_policer_set(struct rtl9617c_ni *ni, unsigned int port_id,
 			goto out;
 	}
 
-	type = !enable ? 0U : ((pir_kbps > cir_kbps) ? 2U : 1U);
+	/* 1 = RFC2698 (trTCM dual-rate CIR+PIR), 2 = RFC2697 (srTCM single-rate) */
+	type = !enable ? 0U : ((pir_kbps > cir_kbps) ? 1U : 2U);
 	rtl_ni_rmw(ni, RTL_L2TE_POL_PORT_CTRL0(port_id),
 		   POL_CTRL0_TYPE_MASK | POL_CTRL0_IPG_MASK |
 		   POL_CTRL0_UPDATE_MODE,
@@ -412,7 +415,7 @@ static void l2tm_es_set_weights(struct rtl9617c_ni *ni, unsigned int port_id,
 	rtl_ni_write(ni, RTL_L2TM_ES_VOQ7_4_W(idx), w74);
 
 	/*
-	 * Downstream pon0 -> LAN offloaded flows traverse L3QM DeepQ port
+	 * Offloaded PON -> LAN and LAN -> LAN flows traverse L3QM DeepQ port
 	 * (8 + port_id); sync its L3TM ES weights so strict/WRR applies across
 	 * DeepQ as well as L2TM ES.
 	 */

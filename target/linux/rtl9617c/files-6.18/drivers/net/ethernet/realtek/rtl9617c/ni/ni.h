@@ -245,6 +245,13 @@ struct rtl_ni_rxq {
 	bool ready;
 };
 
+struct rtl_ni_pe_rx {
+	bool active;
+	dma_addr_t pool_dma;
+	size_t pool_size;
+	dma_addr_t epp_dma;
+};
+
 struct rtl_ni_qm {
 	void __iomem *axi;
 	void *dq;
@@ -255,6 +262,7 @@ struct rtl_ni_qm {
 	unsigned int lan_dq_bufs;
 	unsigned int num_rxq;
 	struct rtl_ni_rxq rxq[RTL_NI_RX_QUEUES];
+	struct rtl_ni_pe_rx pe_rx[2];
 	bool ready;
 };
 
@@ -389,6 +397,8 @@ void rtl_ni_qm_stop(struct rtl9617c_ni *ni);
 void rtl_ni_qm_drain_slots(struct rtl9617c_ni *ni);
 int rtl_ni_qm_poll(struct rtl_ni_rxq *rxq, int budget);
 int rtl_ni_qm_rss_apply(struct rtl9617c_ni *ni);
+void rtl_ni_qm_register_ni(struct rtl9617c_ni *ni);
+void rtl_ni_qm_unregister_ni(struct rtl9617c_ni *ni);
 void rtl_ni_rss_dpid_words(unsigned int num_rxq, u32 *dpid0, u32 *dpid1);
 unsigned int rtl_ni_rx_queues_get(void);
 

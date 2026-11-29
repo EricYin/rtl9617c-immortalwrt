@@ -811,6 +811,7 @@ static int rtl_ni_probe(struct platform_device *pdev)
 	}
 
 	rtl_ni_mib_init(ni);
+	rtl_ni_qm_register_ni(ni);
 
 	dev_info(dev, "rtl_ni_probe succeeded (rxq=%u, txq=%u)\n",
 		 ni->qm.num_rxq, ni->dma.num_rings);
@@ -849,6 +850,7 @@ static void rtl_ni_remove(struct platform_device *pdev)
 {
 	struct rtl9617c_ni *ni = platform_get_drvdata(pdev);
 
+	rtl_ni_qm_unregister_ni(ni);
 	rtl_ni_mib_exit(ni);
 	rtl_ni_ports_unregister(ni);
 	rtl_ni_ptp_cleanup();

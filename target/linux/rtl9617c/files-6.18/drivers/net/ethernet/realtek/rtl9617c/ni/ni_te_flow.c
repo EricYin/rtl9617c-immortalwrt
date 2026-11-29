@@ -33,6 +33,8 @@
 #include <linux/workqueue.h>
 
 #include "ni.h"
+#include "ni_l2_sec.h"
+#include "ni_pie.h"
 #include "ni_te_flow.h"
 
 /* Lock the documented table layouts against the generic address walkers. */
@@ -2730,9 +2732,11 @@ static int te_cmd_wred_ctrl(struct rtl_te_flow *te, char **tok,
 		val |= L3TE_GLB_CTRL_WRED_EN;
 	if (ecn)
 		val |= L3TE_GLB_CTRL_WRED_ECN_EN | L3TE_GLB_CTRL_MARK_ECN_EN;
+	/* When enabling WRED, switch congestion-management selector away from PIE */
 	regmap_update_bits(te->regs, L3TE_TE_GLB_CTRL,
 			   L3TE_GLB_CTRL_WRED_EN | L3TE_GLB_CTRL_MARK_ECN_EN |
-			   L3TE_GLB_CTRL_WRED_ECN_EN, val);
+			   L3TE_GLB_CTRL_WRED_ECN_EN |
+			   (ena ? L3TE_GLB_CTRL_CM_SEL_PIE : 0U), val);
 
 	arb = te_read(te, L3TE_L2FE_ARB_CTRL);
 	if (ecn)
@@ -2978,8 +2982,9 @@ static void te_dump_slots(struct seq_file *s, struct rtl_te_flow *te)
 	for (i = 0; i < ARRAY_SIZE(pie); i++)
 		seq_printf(s, " %08x", pie[i]);
 	seq_puts(s, "\n");
-	seq_printf(s, "l3_glb_ctrl=0x%08x (wred_en=%u ecn=%u)\n",
+	seq_printf(s, "l3_glb_ctrl=0x%08x (wred_en=%u pie_sel=%u ecn=%u)\n",
 		   glb, !!(glb & L3TE_GLB_CTRL_WRED_EN),
+		   !!(glb & L3TE_GLB_CTRL_CM_SEL_PIE),
 		   !!(glb & L3TE_GLB_CTRL_WRED_ECN_EN));
 	seq_printf(s,
 		   "wred_ctrl=0x%08x (fast_decay=%u weight=%lu sel_worst=%u mark_ecn=%u arb_ecn=%u)\n",
@@ -3888,6 +3893,8 @@ static void te_flow_debugfs_init(struct rtl_te_flow *te)
 	debugfs_create_file("dos", 0600, dir, te, &rtl_te_dos_fops);
 	debugfs_create_file("hostpol", 0600, dir, te, &rtl_te_hostpol_fops);
 	debugfs_create_file("audit", 0600, dir, te, &rtl_te_audit_fops);
+	rtl_ni_l2_sec_debugfs_init(container_of(te, struct rtl9617c_ni, te), dir);
+	rtl_te_pie_debugfs_init(te, dir);
 }
 
 static void te_flow_debugfs_exit(struct rtl_te_flow *te)

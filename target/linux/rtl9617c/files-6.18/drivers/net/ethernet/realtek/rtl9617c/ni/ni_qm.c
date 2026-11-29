@@ -167,7 +167,24 @@ int rtl_ni_qm_rss_apply(struct rtl9617c_ni *ni)
 					 RTL_QM_AXI_ATTRIB_ACE_CMD | \
 					 FIELD_PREP(RTL_QM_AXI_ATTRIB_DOMAIN, 2) | \
 					 FIELD_PREP(RTL_QM_AXI_ATTRIB_CACHE, 6))
+#define QM_ATTRIBUTE_PE_NONACE		FIELD_PREP(RTL_QM_AXI_ATTRIB_CACHE, 1)
 #define QM_ATTRIBUTE_CPU_ENTRY		48
+#define QM_PE_RX_CORES			2U
+#define QM_PE_RX_CPU_BASE		4U
+#define QM_PE_RX_LDPID_BASE		20U	/* 0x14 = PE0, 0x15 = PE1 */
+#define QM_PE_RX_EQ_PROF_BASE		2U	/* Profile 2 = PE0, 3 = PE1 */
+#define QM_PE_RX_EQ_BUFS		256U
+#define QM_PE_RX_TOTAL_BUFS		(2U * QM_PE_RX_EQ_BUFS)
+#define QM_PE_RX_POOL_BYTES		(QM_PE_RX_TOTAL_BUFS * RTL_NI_QM_BUF_SIZE)
+#define QM_PE_RX_HEADROOM		32U	/* 2 x 16B: room for 16B DMA_LSO hdr */
+
+static DEFINE_MUTEX(rtl_ni_pe_qm_lock);
+static struct rtl9617c_ni *g_rtl_ni_qm;
+
+static const struct rtl_ni_rxq_cfg rtl_ni_pe_rx_cfgs[QM_PE_RX_CORES] = {
+	{ .eq0 = 3,  .eq1 = 13, .bid_base = 3072 },
+	{ .eq0 = 14, .eq1 = 15, .bid_base = 3584 },
+};
 #define QM_ES_CTRL_RUN(cpu_mask)	(RTL_QM_ES_TX_EN | \
 					 FIELD_PREP(RTL_QM_ES_CPUEPP_TIMER_MAX, 1) | \
 					 FIELD_PREP(RTL_QM_ES_INCCFG_ERR, 6) | \
@@ -197,9 +214,238 @@ static int rtl_ni_qm_port_map(struct rtl9617c_ni *ni, u32 index, u32 val)
 static int rtl_ni_qm_attribute(struct rtl9617c_ni *ni, unsigned int entry,
 			       u32 val)
 {
+	rtl_ni_write(ni, RTL_QM_AXI_ATTRIB_DATA0 - 4, 0);
 	rtl_ni_write(ni, RTL_QM_AXI_ATTRIB_DATA0, val);
 	return rtl_ni_qm_table_write(ni, RTL_QM_AXI_ATTRIB_ACCESS, entry);
 }
+
+static void rtl_ni_qm_eq_cfg(struct rtl9617c_ni *ni, unsigned int eq,
+			     u32 cfg0, u32 cfg1, u32 cfg2, u32 cfg3, u32 cfg4);
+static int rtl_ni_qm_push(struct rtl9617c_ni *ni, unsigned int cpu, u32 addr,
+			  unsigned int eq);
+
+static int rtl_ni_qm_pe_rx_program_locked(struct rtl9617c_ni *ni,
+					  unsigned int core)
+{
+	static const u32 cpu_flags[] = {
+		0,
+		RTL_L2FE_ARB_PDPID_MAP_MY_MAC,
+		RTL_L2FE_ARB_PDPID_MAP_POL,
+		RTL_L2FE_ARB_PDPID_MAP_POL | RTL_L2FE_ARB_PDPID_MAP_MY_MAC,
+	};
+	struct rtl_ni_pe_rx *prx = &ni->qm.pe_rx[core];
+	const struct rtl_ni_rxq_cfg *cfg = &rtl_ni_pe_rx_cfgs[core];
+	unsigned int cpu = QM_PE_RX_CPU_BASE + core;
+	unsigned int ldpid = QM_PE_RX_LDPID_BASE + core;
+	unsigned int eq_prof = QM_PE_RX_EQ_PROF_BASE + core;
+	unsigned int i, voq, eqs[2] = { cfg->eq0, cfg->eq1 };
+	u32 base_dma = lower_32_bits(prx->pool_dma);
+	u32 epp_dma = lower_32_bits(prx->epp_dma);
+	int ret;
+
+	if (!prx->active)
+		return 0;
+
+	/* 1. Program PE EQ pools with non-ACE attributes (PE ATU does not snoop DSU). */
+	for (i = 0; i < 2; i++) {
+		u16 bid_start = cfg->bid_base + i * QM_PE_RX_EQ_BUFS;
+
+		rtl_ni_qm_eq_cfg(ni, eqs[i], RTL_QM_EQ_CFG0_EN,
+				 FIELD_PREP(RTL_QM_EQ_CFG1_TOTAL_BUFS,
+					    QM_PE_RX_EQ_BUFS) |
+				 FIELD_PREP(RTL_QM_EQ_CFG1_BID_START, bid_start),
+				 FIELD_PREP(RTL_QM_EQ_CFG2_BUFSZ,
+					    QM_EQ_CFG2_BUFSZ_2048) |
+				 RTL_QM_EQ_CFG2_CPU_EQ |
+				 FIELD_PREP(RTL_QM_EQ_CFG2_REFILL_THS, 24),
+				 QM_ATTRIBUTE_PE_NONACE, 0);
+	}
+
+	rtl_ni_write(ni, RTL_QM_EQ_PROFILE(eq_prof),
+		     FIELD_PREP(RTL_QM_EQ_PROF_EQP0, cfg->eq0) |
+		     FIELD_PREP(RTL_QM_EQ_PROF_EQP1, cfg->eq1));
+	rtl_ni_write(ni, RTL_QM_DEST_PORT_EQ_CFG(cpu), eq_prof);
+	rtl_ni_write(ni, RTL_QM_DEST_PORT_PKT_BUF_CFG(cpu),
+		     FIELD_PREP(RTL_QM_PKT_BUF_HEAD_FIRST,
+				QM_PE_RX_HEADROOM / 16) |
+		     FIELD_PREP(RTL_QM_PKT_BUF_HEAD_REST,
+				QM_PE_RX_HEADROOM / 16));
+
+	/* Pulse ONLY PE's two EQ bits (never LOAD_ALL on live CPU0..3 pools). */
+	rtl_ni_write(ni, RTL_QM_HDM_WRITE_PROTECT,
+		     RTL_QM_HDM_WRITE_PROTECT_UNLOCK);
+	wmb();
+	rtl_ni_write(ni, RTL_QM_EQ_CFG_LOAD, BIT(cfg->eq0) | BIT(cfg->eq1));
+	wmb();
+	udelay(50);
+	rtl_ni_write(ni, RTL_QM_EQ_CFG_LOAD, 0);
+	rtl_ni_write(ni, RTL_QM_HDM_WRITE_PROTECT, 0);
+
+	/* 2. Non-ACE AXI attribute for CPU port 4/5 (entries 52/53). */
+	ret = rtl_ni_qm_attribute(ni, QM_ATTRIBUTE_CPU_ENTRY + cpu,
+				  QM_ATTRIBUTE_PE_NONACE);
+	if (ret)
+		return ret;
+
+	/* 3. EPP FIFO profile & 8 VoQ rings; keep ARM P7..4 IRQ masked (0). */
+	rtl_ni_rmw(ni, RTL_QM_EPP64_P7_4_INT_EN,
+		   RTL_QM_EPP64_P_INT_EN(core), 0);
+	rtl_ni_rmw(ni, RTL_QM_CPU_EPP_FIFO_CFG_PROFILE(eq_prof),
+		   RTL_QM_EPP_FIFO_CFG_MASK,
+		   FIELD_PREP(RTL_QM_EPP_FIFO_SIZE, RTL_NI_QM_RING_SIZE / 16) |
+		   FIELD_PREP(RTL_QM_EPP_FIFO_TIMER_THS, 15) |
+		   FIELD_PREP(RTL_QM_EPP_FIFO_HIGH_THS, 2));
+	rtl_ni_write(ni, RTL_QM_CPU_EPP_CFG(cpu), 0);
+
+	for (i = 0; i < RTL_NI_QM_VOQS; i++) {
+		unsigned int voq_id = cpu * RTL_NI_QM_VOQS + i;
+		u32 wr;
+
+		rtl_ni_write(ni, RTL_QM_CPU_EPP_FIFO0_CFG(voq_id), eq_prof);
+		rtl_ni_write(ni, RTL_QM_CPUEPP_FIFO_PADDR_START(voq_id),
+			     epp_dma + i * RTL_NI_QM_RING_SIZE);
+		wr = rtl_ni_read(ni, RTL_QM_CPUEPP_FIFO_WRPTR(voq_id)) &
+		     QM_RING_ADDR_MASK;
+		rtl_ni_write(ni, RTL_QM_CPUEPP_FIFO_RDPTR(voq_id), wr);
+	}
+
+	/* 4. Pre-fill 512 coherent 2 KiB buffers into PE's two EQ pools. */
+	for (i = 0; i < QM_PE_RX_TOTAL_BUFS; i++) {
+		unsigned int eq = (i < QM_PE_RX_EQ_BUFS) ? cfg->eq0 : cfg->eq1;
+
+		ret = rtl_ni_qm_push(ni, cpu, base_dma + i * RTL_NI_QM_BUF_SIZE,
+				     eq);
+		if (ret)
+			return ret;
+	}
+
+	/* 5. L2FE PDPID map + ELPB + L3TE CB credits + QM scheduler enable. */
+	for (i = 0; i < ARRAY_SIZE(cpu_flags); i++) {
+		ret = rtl_ni_qm_port_map(ni, ldpid | cpu_flags[i], 9);
+		if (ret)
+			return ret;
+	}
+	rtl_ni_write(ni, RTL_L2FE_PLC_ELPB_DATA0, RTL_L2FE_PLC_ELPB_STP_STATUS);
+	rtl_ni_write(ni, RTL_L2FE_PLC_ELPB_DATA1, 0);
+	ret = rtl_ni_qm_table_write(ni, RTL_L2FE_PLC_ELPB_ACCESS, ldpid);
+	if (ret)
+		return ret;
+
+	rtl_ni_write(ni, RTL_TE_CB_PORT_FREECNT_DATA,
+		     FIELD_PREP(RTL_TE_CB_FREECNT_CNT0, QM_PE_RX_EQ_BUFS) |
+		     RTL_TE_CB_FREECNT_CNT0_MSB |
+		     FIELD_PREP(RTL_TE_CB_FREECNT_CNT1, QM_PE_RX_EQ_BUFS) |
+		     RTL_TE_CB_FREECNT_CNT1_MSB);
+	ret = rtl_ni_qm_table_write(ni, RTL_TE_CB_PORT_FREECNT_ACCESS, cpu);
+	if (ret)
+		return ret;
+	rtl_ni_rmw(ni, RTL_TE_CB_PORT_THRSH_SELECT0, 3U << (cpu * 2), 0);
+	rtl_ni_write(ni, RTL_TE_CB_EQ_PROFILE_THRSH(eq_prof),
+		     FIELD_PREP(RTL_TE_CB_EQ_TH0, 12) |
+		     FIELD_PREP(RTL_TE_CB_EQ_TH1, 12));
+	for (voq = cpu * RTL_NI_QM_VOQS;
+	     voq < (cpu + 1) * RTL_NI_QM_VOQS; voq++) {
+		rtl_ni_write(ni, RTL_TE_CB_VOQ_THRSH_SELECT_DATA, 0);
+		ret = rtl_ni_qm_table_write(ni,
+					    RTL_TE_CB_VOQ_THRSH_SELECT_ACCESS,
+					    voq);
+		if (ret)
+			return ret;
+	}
+
+	rtl_ni_write(ni, RTL_QM_SCH_CFG(cpu), RTL_QM_SCH_VOQ_EN);
+	rtl_ni_rmw(ni, RTL_QM_ES_CTRL, 0, BIT(cpu));
+
+	dev_info(ni->dev,
+		 "L3QM direct RX armed for PE%u (cpu=%u ldpid=0x%02x eq=%u/%u pool=%pad epp=%pad)\n",
+		 core, cpu, ldpid, cfg->eq0, cfg->eq1, &prx->pool_dma,
+		 &prx->epp_dma);
+	return 0;
+}
+
+static void rtl_ni_qm_pe_rx_stop_locked(struct rtl9617c_ni *ni,
+					unsigned int core)
+{
+	const struct rtl_ni_rxq_cfg *cfg = &rtl_ni_pe_rx_cfgs[core];
+	unsigned int cpu = QM_PE_RX_CPU_BASE + core;
+
+	rtl_ni_rmw(ni, RTL_QM_ES_CTRL, BIT(cpu), 0);
+	rtl_ni_write(ni, RTL_QM_SCH_CFG(cpu), 0);
+	rtl_ni_write(ni, RTL_QM_EQ_CFG0(cfg->eq0), 0);
+	rtl_ni_write(ni, RTL_QM_EQ_CFG0(cfg->eq1), 0);
+}
+
+void rtl_ni_qm_register_ni(struct rtl9617c_ni *ni)
+{
+	mutex_lock(&rtl_ni_pe_qm_lock);
+	g_rtl_ni_qm = ni;
+	mutex_unlock(&rtl_ni_pe_qm_lock);
+}
+
+void rtl_ni_qm_unregister_ni(struct rtl9617c_ni *ni)
+{
+	mutex_lock(&rtl_ni_pe_qm_lock);
+	if (g_rtl_ni_qm == ni)
+		g_rtl_ni_qm = NULL;
+	mutex_unlock(&rtl_ni_pe_qm_lock);
+}
+
+int rtl9617c_ni_pe_rx_setup(unsigned int core, dma_addr_t rx_pool_dma,
+			    size_t rx_pool_size, dma_addr_t epp_ring_dma)
+{
+	struct rtl9617c_ni *ni;
+	int ret = 0;
+
+	if (core >= QM_PE_RX_CORES || rx_pool_size < QM_PE_RX_POOL_BYTES ||
+	    upper_32_bits(rx_pool_dma + QM_PE_RX_POOL_BYTES - 1) ||
+	    upper_32_bits(epp_ring_dma + RTL_NI_QM_RING_SIZE * RTL_NI_QM_VOQS - 1) ||
+	    (rx_pool_dma & ~QM_CMD_ADDR) || (epp_ring_dma & 0x7f))
+		return -EINVAL;
+
+	mutex_lock(&rtl_ni_pe_qm_lock);
+	ni = g_rtl_ni_qm;
+	if (!ni) {
+		mutex_unlock(&rtl_ni_pe_qm_lock);
+		return -ENODEV;
+	}
+	mutex_lock(&ni->lock);
+	ni->qm.pe_rx[core].pool_dma = rx_pool_dma;
+	ni->qm.pe_rx[core].pool_size = rx_pool_size;
+	ni->qm.pe_rx[core].epp_dma = epp_ring_dma;
+	ni->qm.pe_rx[core].active = true;
+	if (ni->qm.ready)
+		ret = rtl_ni_qm_pe_rx_program_locked(ni, core);
+	if (ret)
+		ni->qm.pe_rx[core].active = false;
+	mutex_unlock(&ni->lock);
+	mutex_unlock(&rtl_ni_pe_qm_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rtl9617c_ni_pe_rx_setup);
+
+void rtl9617c_ni_pe_rx_teardown(unsigned int core)
+{
+	struct rtl9617c_ni *ni;
+
+	if (core >= QM_PE_RX_CORES)
+		return;
+
+	mutex_lock(&rtl_ni_pe_qm_lock);
+	ni = g_rtl_ni_qm;
+	if (!ni) {
+		mutex_unlock(&rtl_ni_pe_qm_lock);
+		return;
+	}
+	mutex_lock(&ni->lock);
+	if (ni->qm.pe_rx[core].active) {
+		if (ni->qm.ready)
+			rtl_ni_qm_pe_rx_stop_locked(ni, core);
+		ni->qm.pe_rx[core].active = false;
+	}
+	mutex_unlock(&ni->lock);
+	mutex_unlock(&rtl_ni_pe_qm_lock);
+}
+EXPORT_SYMBOL_GPL(rtl9617c_ni_pe_rx_teardown);
 
 static int rtl_ni_qm_pon_map(struct rtl9617c_ni *ni)
 {
@@ -460,10 +706,11 @@ static bool rtl_ni_qm_is_lan_dq_port(const struct rtl9617c_ni *ni,
  * rtl_ni_qm_lan_deepq - Initialize shared EQ0/EQ8 deep queue for all LAN ports.
  * @ni: Network interface state.
  *
- * High-rate 10G PON -> LAN (1G GE and 2.5G) microbursts overflow L2TM's shared
- * SRAM buffer pool (~3651 cells). Offloading PON -> LAN flows onto L3QM ports
- * (8 + id) backed by private SRAM (EQ0) + reserved DDR (EQ8) absorbs bursts
- * without tail drop.
+ * High-rate 10G PON -> LAN (1G GE and 2.5G) and cross-speed / fan-in LAN -> LAN
+ * (e.g. 2.5G -> 1G, 1G -> 100M, multi-port fan-in) microbursts overflow L2TM's
+ * shared SRAM buffer pool (~3651 cells). Offloading PON/LAN -> LAN flows onto
+ * L3QM ports (8 + id) backed by private SRAM (EQ0) + reserved DDR (EQ8)
+ * absorbs bursts without tail drop.
  */
 static int rtl_ni_qm_lan_deepq(struct rtl9617c_ni *ni)
 {
@@ -1221,6 +1468,15 @@ int rtl_ni_qm_start(struct rtl9617c_ni *ni)
 	rtl_ni_rmw(ni, RTL_QM_ES_CTRL1, 0, RTL_QM_ES_CTRL1_PUC_EN);
 	rtl_ni_rmw(ni, RTL_QM_RMU0_CTRL, 0, RTL_QM_RMU0_RX_EN);
 	rtl_ni_qm_rss_apply(ni);
+	for (c = 0; c < QM_PE_RX_CORES; c++) {
+		if (qm->pe_rx[c].active) {
+			ret = rtl_ni_qm_pe_rx_program_locked(ni, c);
+			if (ret)
+				dev_warn(ni->dev,
+					 "PE%u L3QM direct RX re-arm failed: %d\n",
+					 c, ret);
+		}
+	}
 	for (c = 0; c < qm->num_rxq; c++)
 		qm->rxq[c].ready = true;
 	qm->ready = true;

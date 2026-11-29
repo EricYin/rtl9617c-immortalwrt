@@ -703,7 +703,7 @@ static void rtl_fe_dual_control_preset_dslite(struct rtl_fe_dual_control *c)
 	rtl_fe_dual_control_defaults(c);
 	c->hdr_fmt = 0;
 	c->hdr_len = RTL_FE_DUAL_DSLITE_HDR_LEN;
-	c->mtu_diff = RTL_FE_DUAL_DSLITE_HDR_LEN;
+	c->mtu_diff = 0;
 	c->rep_ip_en = 1;
 	c->rep_ip_ver = 1;
 	c->ip6_oft = 0;
@@ -736,30 +736,75 @@ static void rtl_fe_dual_control_preset_6rd(struct rtl_fe_dual_control *c)
 	c->inr_to_out_fld = RTL_FE_DUAL_6RD_INR_TO_OUT;
 }
 
-/* _rtk_fc_dualHeader_ctrl_setupMAPT @ fc_mgr.ko .text+0x995c0 (spec §3.2).
- *
- * hdr_len, rep_ip_en/ver, rep_len_ost1/2, rep_len_diff1/2 and ip4_ost are
- * caller parameters in the OEM function, not literals; this preset leaves
- * the offset sentinels alone and hdr_len at zero.  W8b has to derive those
- * values from the flow's tunnel parameters before installing a MAP-T rule.
- */
-static void rtl_fe_dual_control_preset_mapt(struct rtl_fe_dual_control *c)
+static u32 rtl_fe_mapt_encode_pre_len(u8 plen_bits)
+{
+	if (plen_bits == 96)
+		return 6;
+	if (plen_bits >= 32 && plen_bits <= 64 && !(plen_bits & 7))
+		return (plen_bits >> 3) - 3;
+	return 5; /* /64 default */
+}
+
+/* _rtk_fc_dualHeader_ctrl_setupMAPT @ fc_8277c.ko 0x94770 (verified literals). */
+static void rtl_fe_dual_control_preset_mapt_ex(struct rtl_fe_dual_control *c,
+					       u8 plen_bits, u8 drf_ver)
 {
 	rtl_fe_dual_control_defaults(c);
-	c->hdr_fmt = 0;
-	c->gre_seq_ack_ost = RTL_FE_DUAL_MAPT_GRE_SEQ_ACK_OST;
-	c->ip6_oft = RTL_FE_DUAL_MAPT_IP6_OFT;
-	c->rep_ip_dscp_en = 1;
-	c->rep_ip_ecn_en = 1;
-	c->rep_ip_len_diff = 1;
+	c->hdr_fmt = 2;
+	c->hdr_len = RTL_FE_DUAL_IP6_HDR_LEN;
+	c->mtu_diff = RTL_FE_DUAL_IP6_HDR_LEN;
+	c->rep_ip_en = 1;
+	c->rep_ip_ver = 1;
+	c->ip6_oft = 0;
+	c->rep_ip_len = 1;
 	c->rep_ip_ptc = 1;
 	c->rep_ip_ttl = 1;
-	c->mapt_pre_len = RTL_FE_DUAL_MAPT_PRE_LEN;
-	c->map_drf_ver = 1;
-	c->sixrd_dip_pre_len = RTL_FE_DUAL_MAPT_6RD_PRE_LEN;
-	c->sixrd_dip_suf_str_bit = RTL_FE_DUAL_MAPT_6RD_SUF_STR_BIT;
-	/* RE-7 §3.4: the parameter branch decodes inr_to_out_fld=0x80. */
+	c->mapt_pre_len = rtl_fe_mapt_encode_pre_len(plen_bits);
+	c->map_drf_ver = drf_ver ? 1 : 0;
+	c->l4sum_rec = 1;
 	c->inr_to_out_fld = RTL_FE_DUAL_MAPT_INR_TO_OUT;
+	c->mc_mac_map = 1;
+}
+
+static void rtl_fe_dual_control_preset_mapt(struct rtl_fe_dual_control *c)
+{
+	rtl_fe_dual_control_preset_mapt_ex(c, 64, 0);
+}
+
+/* rtk_fc_dual_control_entry_setVXLAN @ fc_8277c.ko 0x9d8c0 (verified literals). */
+static void rtl_fe_dual_control_preset_vxlan(struct rtl_fe_dual_control *c,
+					     bool is_ipv6)
+{
+	unsigned int ip_off = 14; /* Ethernet L2 header */
+
+	rtl_fe_dual_control_defaults(c);
+	c->rep_ip_len_diff_pad_ctrl = 1;
+	c->rep_len_diff1_pad_ctrl = 1;
+	c->rep_len_diff2_pad_ctrl = 1;
+	c->hdr_fmt = 1;
+	c->hdr_len = ip_off + (is_ipv6 ? RTL_FE_DUAL_IP6_HDR_LEN :
+					 RTL_FE_DUAL_IP4_HDR_LEN) + 16;
+	c->mtu_diff = 0;
+	c->rep_ip_en = 0;
+	c->rep_ip_ver = 0;
+	c->rep_ip_len = 1;
+	c->inr_to_out_fld = 0x7f;
+
+	if (is_ipv6) {
+		c->ip4_ost = RTL_FE_DUAL_OST_NONE;
+		c->ip6_oft = ip_off;
+		c->vxlan_sp_ost = ip_off + 40;
+		c->rep_ip_len_diff = 16;
+		c->rep_len_ost2 = ip_off + 44;
+		c->rep_len_diff2 = 16;
+	} else {
+		c->ip4_ost = ip_off;
+		c->ip6_oft = RTL_FE_DUAL_OST_NONE;
+		c->vxlan_sp_ost = ip_off + 20;
+		c->rep_ip_len_diff = 36;
+		c->rep_len_ost2 = ip_off + 24;
+		c->rep_len_diff2 = 16;
+	}
 }
 
 static void
@@ -827,6 +872,9 @@ static int rtl_fe_dual_control_preset(struct rtl_fe_dual_control *control,
 		return 0;
 	case RTL_FE_DUAL_TYPE_MAPT:
 		rtl_fe_dual_control_preset_mapt(control);
+		return 0;
+	case RTL_FE_DUAL_TYPE_VXLAN:
+		rtl_fe_dual_control_preset_vxlan(control, false);
 		return 0;
 	case RTL_FE_DUAL_TYPE_L2TP:
 		rtl_fe_dual_control_preset_l2tp(control, false,
@@ -1311,13 +1359,77 @@ static int rtl_fe_tunnel_build_pptp(const struct rtl_fe_tunnel_key *key,
 	return 0;
 }
 
-static int rtl_fe_tunnel_build_words(const struct rtl_fe_tunnel_key *key,
+static int rtl_fe_tunnel_build_vxlan(const struct rtl_fe_tunnel_key *key,
 				     u32 control_words[RTL_FE_DUAL_WORDS],
-				     u32 content_words[RTL_FE_DUAL_WORDS])
+				     u32 content_words[RTL_FE_DUAL_WORDS],
+				     u32 content_words2[RTL_FE_DUAL_WORDS],
+				     bool *two_slots)
 {
 	struct rtl_fe_dual_control profile;
+	bool is_ipv6 = key->af == AF_INET6;
+	u8 hdr[RTL_FE_DUAL_BYTES * 2] = { };
+	unsigned int off = 14;
+
+	*two_slots = false;
+	rtl_fe_dual_control_preset_vxlan(&profile, is_ipv6);
+	rtl_fe_dual_control_pack(control_words, &profile);
+	if (key->decap)
+		return 0;
+
+	/* Outer Ethernet header (14B) */
+	memcpy(hdr, key->outer_dmac, 6);
+	memcpy(hdr + 6, key->outer_smac, 6);
+	rtl_fe_tunnel_put_be16(hdr + 12, is_ipv6 ? 0x86ddU : 0x0800U);
+
+	if (is_ipv6) {
+		hdr[off] = 0x60;
+		hdr[off + 6] = IPPROTO_UDP;
+		hdr[off + 7] = RTL_FE_DUAL_IP_DEFAULT_TTL;
+		memcpy(hdr + off + 8, key->src, 16);
+		memcpy(hdr + off + 24, key->dst, 16);
+		off += RTL_FE_DUAL_IP6_HDR_LEN;
+		*two_slots = true;	/* 70B > 64B needs 2 consecutive slots */
+	} else {
+		rtl_fe_tunnel_put_ip4(hdr + off, IPPROTO_UDP,
+				      key->src, key->dst);
+		off += RTL_FE_DUAL_IP4_HDR_LEN;
+	}
+
+	/* Outer UDP header (8B) */
+	rtl_fe_tunnel_put_be16(hdr + off, key->sport ?: 49152U);
+	rtl_fe_tunnel_put_be16(hdr + off + 2,
+			       key->dport ?: RTL_FE_L3PP_VXLAN_DPORT_DFT);
+	off += 8;
+
+	/* VXLAN header (8B): flags=0x08 (I-flag), VNI[23:0] in bytes 4..6 */
+	hdr[off] = 0x08;
+	hdr[off + 4] = (key->vni >> 16) & 0xff;
+	hdr[off + 5] = (key->vni >> 8) & 0xff;
+	hdr[off + 6] = key->vni & 0xff;
+
+	memcpy(content_words, hdr, RTL_FE_DUAL_BYTES);
+	if (*two_slots)
+		memcpy(content_words2, hdr + RTL_FE_DUAL_BYTES,
+		       RTL_FE_DUAL_BYTES);
+	return 0;
+}
+
+static int rtl_fe_tunnel_build_words(struct rtl_fe *fe,
+				     const struct rtl_fe_tunnel_key *key,
+				     u32 control_words[RTL_FE_DUAL_WORDS],
+				     u32 content_words[RTL_FE_DUAL_WORDS],
+				     u32 content_words2[RTL_FE_DUAL_WORDS],
+				     bool *two_slots)
+{
+	struct rtl_fe_dual_control profile;
+	struct rtl_fe_tunnel *t = fe ? fe->tunnel : NULL;
 
 	memset(content_words, 0, RTL_FE_DUAL_BYTES);
+	if (content_words2)
+		memset(content_words2, 0, RTL_FE_DUAL_BYTES);
+	if (two_slots)
+		*two_slots = false;
+
 	switch (key->type) {
 	case RTL_FE_DUAL_TYPE_IP4INIP6:
 		rtl_fe_dual_control_preset_dslite(&profile);
@@ -1339,6 +1451,10 @@ static int rtl_fe_tunnel_build_words(const struct rtl_fe_tunnel_key *key,
 		return 0;
 	case RTL_FE_DUAL_TYPE_6RD:
 		rtl_fe_dual_control_preset_6rd(&profile);
+		if (t && t->sixrd_dip_remap) {
+			profile.sixrd_dip_pre_len = t->sixrd_pre_len & 0x1f;
+			profile.sixrd_dip_suf_str_bit = t->sixrd_suf_bit & 0x3f;
+		}
 		rtl_fe_dual_control_pack(control_words, &profile);
 		if (!key->decap) {
 			content_words[0] = RTL_FE_DUAL_6RD_WORD0;
@@ -1350,6 +1466,24 @@ static int rtl_fe_tunnel_build_words(const struct rtl_fe_tunnel_key *key,
 			       key->dst, RTL_FE_DUAL_6RD_ADDR_BYTES);
 		}
 		return 0;
+	case RTL_FE_DUAL_TYPE_MAPT:
+		rtl_fe_dual_control_preset_mapt_ex(
+			&profile, t ? t->mapt_pre_len_bits : 64,
+			t ? t->mapt_drf_ver : 0);
+		rtl_fe_dual_control_pack(control_words, &profile);
+		if (!key->decap) {
+			content_words[0] = RTL_FE_DUAL_DSLITE_WORD0;
+			content_words[1] = 0xff000000U;
+			memcpy(&content_words[RTL_FE_DUAL_DSLITE_SRC_WORD],
+			       key->src, RTL_FE_DUAL_DSLITE_ADDR_BYTES);
+			memcpy(&content_words[RTL_FE_DUAL_DSLITE_DST_WORD],
+			       key->dst, RTL_FE_DUAL_DSLITE_ADDR_BYTES);
+		}
+		return 0;
+	case RTL_FE_DUAL_TYPE_VXLAN:
+		return rtl_fe_tunnel_build_vxlan(key, control_words,
+						 content_words, content_words2,
+						 two_slots);
 	case RTL_FE_DUAL_TYPE_L2TP:
 		return rtl_fe_tunnel_build_l2tp(key, control_words,
 						content_words);
@@ -1381,7 +1515,8 @@ int rtl_fe_tunnel_program_dslite(struct rtl_fe *fe, bool decap,
 
 	memcpy(key.src, src, RTL_FE_DUAL_DSLITE_ADDR_BYTES);
 	memcpy(key.dst, dst, RTL_FE_DUAL_DSLITE_ADDR_BYTES);
-	ret = rtl_fe_tunnel_build_words(&key, control_words, content_words);
+	ret = rtl_fe_tunnel_build_words(fe, &key, control_words, content_words,
+					NULL, NULL);
 	if (ret)
 		return ret;
 
@@ -1410,7 +1545,8 @@ int rtl_fe_tunnel_program_6rd(struct rtl_fe *fe, bool decap,
 
 	memcpy(key.src, src, RTL_FE_DUAL_6RD_ADDR_BYTES);
 	memcpy(key.dst, dst, RTL_FE_DUAL_6RD_ADDR_BYTES);
-	ret = rtl_fe_tunnel_build_words(&key, control_words, content_words);
+	ret = rtl_fe_tunnel_build_words(fe, &key, control_words, content_words,
+					NULL, NULL);
 	if (ret)
 		return ret;
 
@@ -1469,10 +1605,12 @@ bool rtl_fe_tunnel_phys_busy(struct rtl_fe *fe, unsigned int phys)
 
 static size_t rtl_fe_tunnel_addr_len(const struct rtl_fe_tunnel_key *key)
 {
-	if (key->type == RTL_FE_DUAL_TYPE_IP4INIP6)
+	if (key->type == RTL_FE_DUAL_TYPE_IP4INIP6 ||
+	    key->type == RTL_FE_DUAL_TYPE_MAPT)
 		return RTL_FE_DUAL_DSLITE_ADDR_BYTES;
 	if ((key->type == RTL_FE_DUAL_TYPE_L2TP ||
-	     key->type == RTL_FE_DUAL_TYPE_PPTP) && key->af == AF_INET6)
+	     key->type == RTL_FE_DUAL_TYPE_PPTP ||
+	     key->type == RTL_FE_DUAL_TYPE_VXLAN) && key->af == AF_INET6)
 		return RTL_FE_DUAL_DSLITE_ADDR_BYTES;
 	return RTL_FE_DUAL_6RD_ADDR_BYTES;
 }
@@ -1494,6 +1632,14 @@ static bool rtl_fe_tunnel_session_match(const struct rtl_fe_tunnel_session *s,
 		    s->sid != key->sid || s->peer_tid != key->peer_tid ||
 		    s->peer_sid != key->peer_sid)
 			return false;
+	} else if (key->type == RTL_FE_DUAL_TYPE_VXLAN) {
+		if (s->af != key->af || s->vni != key->vni ||
+		    s->dport != key->dport)
+			return false;
+		if (!key->decap &&
+		    (memcmp(s->outer_smac, key->outer_smac, 6) ||
+		     memcmp(s->outer_dmac, key->outer_dmac, 6)))
+			return false;
 	}
 	if (key->decap)
 		return s->cls_profile == key->cls_profile;
@@ -1507,6 +1653,8 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 {
 	u32 control_words[RTL_FE_DUAL_WORDS];
 	u32 content_words[RTL_FE_DUAL_WORDS];
+	u32 content_words2[RTL_FE_DUAL_WORDS];
+	bool two_slots = false;
 	unsigned int i, phys, cls_slot = 0, cls_index = 0;
 	struct rtl_fe_tunnel *t;
 	size_t addr_len;
@@ -1519,7 +1667,8 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 	if (key->decap && key->cls_profile >= RTL_FE_DUAL_CLS_PROFILES)
 		return -EINVAL;
 
-	ret = rtl_fe_tunnel_build_words(key, control_words, content_words);
+	ret = rtl_fe_tunnel_build_words(fe, key, control_words, content_words,
+					content_words2, &two_slots);
 	if (ret)
 		return ret;
 
@@ -1549,14 +1698,21 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 		return 0;
 	}
 
-	/* Otherwise claim one locked dual_idx across Control/Content/EIF/CLS. */
+	/* Otherwise claim one locked dual_idx across Control/Content/EIF/CLS.
+	 * If hdr_len > 64 (IPv6 VXLAN), also require consecutive content[i+1].
+	 */
 	for (i = 0; i < RTL_FE_DUAL_CONTROL_ENTRIES; i++) {
 		if (busy_phys_mask & BIT(i))
 			continue;
 		if (rtl_fe_tunnel_phys_busy_locked(t, RTL_FE_EIF_ALIAS_BASE + i))
 			continue;
-		if (!test_bit(i, t->control) && !test_bit(i, t->content))
-			break;
+		if (test_bit(i, t->control) || test_bit(i, t->content))
+			continue;
+		if (two_slots &&
+		    (i + 1 >= RTL_FE_DUAL_CONTENT_ENTRIES ||
+		     test_bit(i + 1, t->content)))
+			continue;
+		break;
 	}
 	if (i == RTL_FE_DUAL_CONTROL_ENTRIES) {
 		mutex_unlock(&t->lock);
@@ -1581,9 +1737,15 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 	__set_bit(i, t->content);
 	t->content_slot[i].owner = RTL_FE_DUAL_OWNER_FLOW;
 	t->content_slot[i].type = key->type;
+	if (two_slots) {
+		__set_bit(i + 1, t->content);
+		t->content_slot[i + 1].owner = RTL_FE_DUAL_OWNER_FLOW;
+		t->content_slot[i + 1].type = key->type;
+	}
 
 	t->sessions[i].active = true;
 	t->sessions[i].decap = key->decap;
+	t->sessions[i].two_slot_content = two_slots;
 	t->sessions[i].type = key->type;
 	t->sessions[i].af = key->af;
 	t->sessions[i].ppp_len = key->ppp_len;
@@ -1594,6 +1756,9 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 	t->sessions[i].sid = key->sid;
 	t->sessions[i].peer_tid = key->peer_tid;
 	t->sessions[i].peer_sid = key->peer_sid;
+	t->sessions[i].vni = key->vni;
+	memcpy(t->sessions[i].outer_smac, key->outer_smac, 6);
+	memcpy(t->sessions[i].outer_dmac, key->outer_dmac, 6);
 	t->sessions[i].refs = 1;
 	t->sessions[i].cls_profile = key->cls_profile;
 	t->sessions[i].cls_index = cls_index;
@@ -1619,9 +1784,16 @@ int rtl_fe_tunnel_flow_get(struct rtl_fe *fe,
 	ret = rtl_fe_dual_content_write(fe, i, content_words);
 	if (ret)
 		goto err_clear_ctrl;
+	if (two_slots) {
+		ret = rtl_fe_dual_content_write(fe, i + 1, content_words2);
+		if (ret)
+			goto err_clear_ctrl;
+	}
 
 	if (!key->decap && (key->type == RTL_FE_DUAL_TYPE_L2TP ||
-			    key->type == RTL_FE_DUAL_TYPE_PPTP)) {
+			    key->type == RTL_FE_DUAL_TYPE_PPTP ||
+			    (key->type == RTL_FE_DUAL_TYPE_VXLAN &&
+			     key->af == AF_INET))) {
 		rtl_fe_write(fe, RTL_FE_L3PE_IPV4_ID(i),
 			     RTL_FE_DUAL_IPV4_ID_BASE + i);
 		if (key->type == RTL_FE_DUAL_TYPE_PPTP) {
@@ -1655,6 +1827,11 @@ err_unreserve:
 		__clear_bit(i, t->content);
 		t->content_slot[i].owner = RTL_FE_DUAL_OWNER_NONE;
 		t->content_slot[i].type = RTL_FE_DUAL_TYPE_NONE;
+	}
+	if (two_slots && test_bit(i + 1, t->content)) {
+		__clear_bit(i + 1, t->content);
+		t->content_slot[i + 1].owner = RTL_FE_DUAL_OWNER_NONE;
+		t->content_slot[i + 1].type = RTL_FE_DUAL_TYPE_NONE;
 	}
 	if (key->decap)
 		__clear_bit(cls_slot, t->cls_pairs[key->cls_profile]);
@@ -1736,6 +1913,7 @@ int rtl_fe_tunnel_flow_put(struct rtl_fe *fe, unsigned int dual_index)
 {
 	struct rtl_fe_tunnel *t;
 	struct rtl_fe_tunnel_session *s;
+	bool two_slots;
 	int ret;
 
 	if (!fe || !fe->tunnel)
@@ -1759,11 +1937,17 @@ int rtl_fe_tunnel_flow_put(struct rtl_fe *fe, unsigned int dual_index)
 		mutex_unlock(&t->lock);
 		return -EBUSY;
 	}
+	two_slots = s->two_slot_content;
 	mutex_unlock(&t->lock);
 
 	ret = rtl_fe_tunnel_release(fe, dual_index, dual_index);
 	if (ret)
 		return ret;
+	if (two_slots && dual_index + 1 < RTL_FE_DUAL_CONTENT_ENTRIES) {
+		ret = rtl_fe_dual_content_free(fe, dual_index + 1);
+		if (ret && ret != -ENOENT)
+			return ret;
+	}
 
 	ret = rtl_fe_eif_free(fe, RTL_FE_DUAL_HASH_EIF_BASE + dual_index);
 	if (ret && ret != -ENOENT)
@@ -1787,12 +1971,12 @@ int rtl_fe_tunnel_flow_put(struct rtl_fe *fe, unsigned int dual_index)
 
 #define RTL_FE_DUAL_CMD_BUF_LEN		512
 
-/* The dual-header flow path is opt-in ("dual_hdr=1") so unmodified systems stay
- * on the legacy -EOPNOTSUPP path without programming 0x3348/LPB_TBL_3 or CLS.
+/* Dual-header tunnel offload (DS-Lite / 6RD / MAP-T / VXLAN) is now enabled
+ * by default and remains runtime-togglable via module parameter dual_hdr.
  */
-static bool rtl_fe_tunnel_flow_enable;
+static bool rtl_fe_tunnel_flow_enable = true;
 module_param_named(dual_hdr, rtl_fe_tunnel_flow_enable, bool, 0644);
-MODULE_PARM_DESC(dual_hdr, "Enable DS-Lite/6RD dual-header hardware flow offload");
+MODULE_PARM_DESC(dual_hdr, "Enable DS-Lite/6RD/MAP-T/VXLAN dual-header hardware flow offload (default on)");
 static bool rtl_fe_vpn_offload_enable = true;
 module_param_named(vpn_offload, rtl_fe_vpn_offload_enable, bool, 0644);
 MODULE_PARM_DESC(vpn_offload,
@@ -1809,6 +1993,76 @@ bool rtl_fe_tunnel_flow_enabled(void)
 bool rtl_fe_vpn_offload_enabled(void)
 {
 	return rtl_fe_vpn_offload_enable;
+}
+
+bool rtl_fe_tunnel_ecn_check_enabled(struct rtl_fe *fe)
+{
+	return fe && fe->tunnel && READ_ONCE(fe->tunnel->ecn_check);
+}
+
+bool rtl_fe_tunnel_6rd_remap_enabled(struct rtl_fe *fe)
+{
+	return fe && fe->tunnel && READ_ONCE(fe->tunnel->sixrd_dip_remap);
+}
+
+u8 rtl_fe_tunnel_mapt_fmr_idx(struct rtl_fe *fe)
+{
+	return (fe && fe->tunnel) ? READ_ONCE(fe->tunnel->mapt_fmr_idx) :
+				    RTL_FE_DUAL_FMR_NONE;
+}
+
+static void rtl_fe_vxlan_write_dports_locked(struct rtl_fe *fe)
+{
+	struct rtl_fe_tunnel *t = fe->tunnel;
+	unsigned int i;
+
+	for (i = 0; i < RTL_FE_L3PP_VXLAN_DPORT_REGS; i++) {
+		u32 val = (u32)t->vxlan_dports[i * 2] |
+			  ((u32)t->vxlan_dports[i * 2 + 1] << 16);
+		rtl_fe_write(fe, RTL_FE_L3PP_VXLAN_DPORT(i), val);
+	}
+}
+
+void rtl_fe_tunnel_vxlan_hw_init(struct rtl_fe *fe)
+{
+	struct rtl_fe_tunnel *t;
+
+	if (!fe || !fe->tunnel)
+		return;
+	t = fe->tunnel;
+	mutex_lock(&t->lock);
+	rtl_fe_vxlan_write_dports_locked(fe);
+	rtl_fe_write(fe, RTL_FE_L3PE_VXLAN_SPORT_RANGE,
+		     (u32)t->vxlan_sport_min |
+		     ((u32)t->vxlan_sport_max << 16));
+	mutex_unlock(&t->lock);
+}
+
+int rtl_fe_tunnel_vxlan_dport_ensure(struct rtl_fe *fe, u16 dport)
+{
+	struct rtl_fe_tunnel *t;
+	unsigned int i;
+	int slot = -1;
+
+	if (!fe || !fe->tunnel || !dport)
+		return -EINVAL;
+	t = fe->tunnel;
+	mutex_lock(&t->lock);
+	for (i = 0; i < RTL_FE_L3PP_VXLAN_DPORT_SLOTS; i++) {
+		if (t->vxlan_dports[i] == dport) {
+			mutex_unlock(&t->lock);
+			return 0;
+		}
+		if (slot < 0 && i > 0 &&
+		    t->vxlan_dports[i] == RTL_FE_L3PP_VXLAN_DPORT_DFT)
+			slot = i;
+	}
+	if (slot < 0)
+		slot = RTL_FE_L3PP_VXLAN_DPORT_SLOTS - 1;
+	t->vxlan_dports[slot] = dport;
+	rtl_fe_vxlan_write_dports_locked(fe);
+	mutex_unlock(&t->lock);
+	return 0;
 }
 
 static const char *rtl_fe_dual_type_name(unsigned int type)
@@ -1938,7 +2192,12 @@ static int rtl_fe_dual_show(struct seq_file *s, void *unused)
 		return -ENODEV;
 
 	mutex_lock(&t->lock);
-	seq_printf(s, "ready=%u last: %s\n", t->ready, t->last);
+	seq_printf(s, "ready=%u dual_hdr=%u ecn_check=%u 6rd_remap=%u(pre=%u,suf=%u) mapt=(pre=%u,fmr=%u,drf=%u) vxlan_sport=%u..%u vxlan_dport0=%u last: %s\n",
+		   t->ready, rtl_fe_tunnel_flow_enable, t->ecn_check,
+		   t->sixrd_dip_remap, t->sixrd_pre_len, t->sixrd_suf_bit,
+		   t->mapt_pre_len_bits, t->mapt_fmr_idx, t->mapt_drf_ver,
+		   t->vxlan_sport_min, t->vxlan_sport_max, t->vxlan_dports[0],
+		   t->last);
 	seq_puts(s, "content bitmap:");
 	for (i = 0; i < BITS_TO_LONGS(RTL_FE_DUAL_CONTENT_ENTRIES); i++)
 		seq_printf(s, " %016lx", t->content[i]);
@@ -2069,6 +2328,10 @@ static int rtl_fe_dual_parse_type(const char *token, unsigned int *type)
 	if (sysfs_streq(token, "MAP-T") || sysfs_streq(token, "map-t") ||
 	    sysfs_streq(token, "MAPT") || sysfs_streq(token, "mapt")) {
 		*type = RTL_FE_DUAL_TYPE_MAPT;
+		return 0;
+	}
+	if (sysfs_streq(token, "VXLAN") || sysfs_streq(token, "vxlan")) {
+		*type = RTL_FE_DUAL_TYPE_VXLAN;
 		return 0;
 	}
 	if (sysfs_streq(token, "L2TP") || sysfs_streq(token, "l2tp")) {
@@ -2369,6 +2632,103 @@ static ssize_t rtl_fe_dual_debugfs_write(struct file *file,
 		return count;
 	}
 
+	if (sysfs_streq(cmd, "vxlan-dport")) {
+		unsigned int dport;
+
+		token = rtl_fe_dual_token(&cursor);
+		if (!token || kstrtouint(token, 0, &dport) ||
+		    index >= RTL_FE_L3PP_VXLAN_DPORT_SLOTS || dport > 65535 ||
+		    rtl_fe_dual_token(&cursor))
+			return -EINVAL;
+		mutex_lock(&t->lock);
+		t->vxlan_dports[index] = dport;
+		rtl_fe_vxlan_write_dports_locked(fe);
+		snprintf(t->last, sizeof(t->last), "vxlan-dport %u = %u",
+			 index, dport);
+		mutex_unlock(&t->lock);
+		return count;
+	}
+
+	if (sysfs_streq(cmd, "vxlan-sport-range")) {
+		unsigned int max_p;
+
+		token = rtl_fe_dual_token(&cursor);
+		if (!token || kstrtouint(token, 0, &max_p) ||
+		    index > 65535 || max_p > 65535 || index > max_p ||
+		    rtl_fe_dual_token(&cursor))
+			return -EINVAL;
+		mutex_lock(&t->lock);
+		t->vxlan_sport_min = index;
+		t->vxlan_sport_max = max_p;
+		rtl_fe_write(fe, RTL_FE_L3PE_VXLAN_SPORT_RANGE,
+			     (u32)index | ((u32)max_p << 16));
+		snprintf(t->last, sizeof(t->last), "vxlan-sport-range %u..%u",
+			 index, max_p);
+		mutex_unlock(&t->lock);
+		return count;
+	}
+
+	if (sysfs_streq(cmd, "ecn-check")) {
+		if (index > 1 || rtl_fe_dual_token(&cursor))
+			return -EINVAL;
+		mutex_lock(&t->lock);
+		t->ecn_check = !!index;
+		snprintf(t->last, sizeof(t->last), "ecn-check %u", index);
+		mutex_unlock(&t->lock);
+		return count;
+	}
+
+	if (sysfs_streq(cmd, "6rd-remap")) {
+		unsigned int pre = t->sixrd_pre_len, suf = t->sixrd_suf_bit;
+
+		if (index > 1)
+			return -EINVAL;
+		token = rtl_fe_dual_token(&cursor);
+		if (token) {
+			if (kstrtouint(token, 0, &pre) || pre > 31)
+				return -EINVAL;
+			token = rtl_fe_dual_token(&cursor);
+			if (token && (kstrtouint(token, 0, &suf) || suf > 63))
+				return -EINVAL;
+			if (rtl_fe_dual_token(&cursor))
+				return -EINVAL;
+		}
+		mutex_lock(&t->lock);
+		t->sixrd_dip_remap = !!index;
+		t->sixrd_pre_len = pre;
+		t->sixrd_suf_bit = suf;
+		snprintf(t->last, sizeof(t->last), "6rd-remap %u pre=%u suf=%u",
+			 index, pre, suf);
+		mutex_unlock(&t->lock);
+		return count;
+	}
+
+	if (sysfs_streq(cmd, "mapt-cfg")) {
+		unsigned int fmr_idx = RTL_FE_DUAL_FMR_NONE, drf = 0;
+
+		if (index != 32 && index != 40 && index != 48 &&
+		    index != 56 && index != 64 && index != 96)
+			return -EINVAL;
+		token = rtl_fe_dual_token(&cursor);
+		if (token) {
+			if (kstrtouint(token, 0, &fmr_idx) || fmr_idx > 3)
+				return -EINVAL;
+			token = rtl_fe_dual_token(&cursor);
+			if (token && (kstrtouint(token, 0, &drf) || drf > 1))
+				return -EINVAL;
+			if (rtl_fe_dual_token(&cursor))
+				return -EINVAL;
+		}
+		mutex_lock(&t->lock);
+		t->mapt_pre_len_bits = index;
+		t->mapt_fmr_idx = fmr_idx;
+		t->mapt_drf_ver = drf;
+		snprintf(t->last, sizeof(t->last),
+			 "mapt-cfg pre=%u fmr=%u drf=%u", index, fmr_idx, drf);
+		mutex_unlock(&t->lock);
+		return count;
+	}
+
 	return -EINVAL;
 
 failed:
@@ -2408,6 +2768,17 @@ int rtl_fe_tunnel_init(struct rtl_fe *fe)
 	bitmap_zero(t->control, RTL_FE_DUAL_CONTROL_ENTRIES);
 	bitmap_zero(t->fmr, RTL_FE_DUAL_FMR_ENTRIES);
 	memset(t->eif, 0, sizeof(t->eif));
+	t->sixrd_suf_bit = RTL_FE_DUAL_6RD_SUF_STR_BIT;
+	t->mapt_pre_len_bits = 64;
+	t->mapt_fmr_idx = RTL_FE_DUAL_FMR_NONE;
+	t->vxlan_sport_min = 49152;
+	t->vxlan_sport_max = 65535;
+	{
+		unsigned int i;
+
+		for (i = 0; i < RTL_FE_L3PP_VXLAN_DPORT_SLOTS; i++)
+			t->vxlan_dports[i] = RTL_FE_L3PP_VXLAN_DPORT_DFT;
+	}
 	t->ready = true;
 	snprintf(t->last, sizeof(t->last), "initialised");
 	fe->tunnel = t;

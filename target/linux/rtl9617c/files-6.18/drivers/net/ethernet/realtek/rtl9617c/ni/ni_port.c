@@ -353,6 +353,9 @@ static int rtl_ni_stop(struct net_device *dev)
 
 	netif_tx_stop_all_queues(dev);
 	rtl_fe_flush_port(ni->fe, dev);
+	if (ni->qm.lan_dq_bufs &&
+	    (rtl_ni_is_ge(port->id) || port->id == RTL_NI_PORT_P6))
+		usleep_range(1000, 2000);
 	if ((dev->features & NETIF_F_LOOPBACK) && dev->phydev &&
 	    dev->phydev->loopback_enabled) {
 		phy_loopback(dev->phydev, false, 0);
@@ -360,8 +363,6 @@ static int rtl_ni_stop(struct net_device *dev)
 	}
 	phylink_stop(port->phylink);
 	if (rtl_ni_is_ge(port->id)) {
-		if (ni->qm.lan_dq_bufs)
-			usleep_range(1000, 2000);
 		rtl_ni_rmw(ni, RTL_NI_PORT_RX(port->id), PORT_ENABLE, 0);
 		rtl_ni_rmw(ni, RTL_NI_PORT_TX(port->id), PORT_ENABLE, 0);
 	}
