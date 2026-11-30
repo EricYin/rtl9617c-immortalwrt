@@ -876,6 +876,13 @@ void rtl_ni_dma_ring_reclaim(struct rtl_ni_dma *dma,
 	rtl_ni_dma_ring_reclaim_hw(dma, ring, hw, RTL_NI_DMA_GUARD);
 }
 
+unsigned int rtl_ni_dma_ring_hw_read(struct rtl_ni_dma *dma,
+				     const struct rtl_ni_dma_ring *ring)
+{
+	return readl(rtl_ni_dma_vp(dma, ring) + DMA_VP_READ) &
+	       RTL_NI_DMA_MASK;
+}
+
 bool rtl_ni_dma_ring_reclaim_timer(struct rtl_ni_dma *dma,
 				   struct rtl_ni_dma_ring *ring)
 {

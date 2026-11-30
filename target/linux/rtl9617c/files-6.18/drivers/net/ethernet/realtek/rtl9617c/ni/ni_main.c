@@ -124,17 +124,44 @@ static void rtl_ni_stop_ring(struct rtl9617c_ni *ni, struct rtl_ni_dma_ring *rin
 	}
 }
 
+/* True while a TX ring or RX queue still needs rtl_ni_timer() to run. */
+static bool rtl_ni_timer_work_pending(struct rtl9617c_ni *ni)
+{
+	unsigned int i;
+
+	for (i = 0; i < ni->dma.num_rings; i++) {
+		const struct rtl_ni_dma_ring *ring = &ni->dma.rings[i];
+
+		if (READ_ONCE(ring->stopped) || READ_ONCE(ring->zc_skbs))
+			return true;
+	}
+	for (i = 0; i < ni->qm.num_rxq; i++)
+		if (READ_ONCE(ni->qm.rxq[i].refill.pending))
+			return true;
+	return false;
+}
+
 static void rtl_ni_kick_timer(struct rtl9617c_ni *ni)
 {
 	unsigned long flags;
 
-	/* Pairs with rtl_ni_timer clearing timer_armed before ring scan. */
+	/* Pairs with the final idle handshake in rtl_ni_timer(). */
 	smp_mb();
 	if (READ_ONCE(ni->timer_armed) || READ_ONCE(ni->tx_closing))
 		return;
 
 	spin_lock_irqsave(&ni->timer_lock, flags);
-	if (!ni->tx_closing && !hrtimer_active(&ni->timer)) {
+	/*
+	 * timer_armed is only cleared by rtl_ni_timer() under timer_lock, once
+	 * it has re-checked for pending work.  Do not test hrtimer_active()
+	 * here: while the callback is still returning it is active, and a
+	 * producer that stopped a ring after the callback scanned it would
+	 * skip arming and the callback would then return HRTIMER_NORESTART,
+	 * leaving the ring stopped until the netdev watchdog fires.
+	 * Re-arming from here is safe because rtl_ni_timer() never calls
+	 * hrtimer_forward_now() once a producer owns timer_armed.
+	 */
+	if (!ni->tx_closing && !ni->timer_armed) {
 		WRITE_ONCE(ni->timer_armed, true);
 		hrtimer_start(&ni->timer, ns_to_ktime(RTL_NI_TX_TIMER_NS),
 			      HRTIMER_MODE_REL_SOFT);
@@ -173,10 +200,10 @@ static enum hrtimer_restart rtl_ni_timer(struct hrtimer *timer)
 		return HRTIMER_NORESTART;
 	}
 
-	WRITE_ONCE(ni->timer_armed, false);
-	/* Ensure producers observe timer_armed == false before we scan state. */
-	smp_mb();
-
+	/*
+	 * timer_armed stays true while the callback scans: producers that stop
+	 * a ring meanwhile skip arming and rely on the final re-check below.
+	 */
 	for (c = 0; c < ni->qm.num_rxq; c++) {
 		struct rtl_ni_rxq *rxq = &ni->qm.rxq[c];
 
@@ -204,16 +231,28 @@ static enum hrtimer_restart rtl_ni_timer(struct hrtimer *timer)
 		spin_unlock_irqrestore(&ring->lock, flags);
 	}
 
-	if (need_restart) {
-		spin_lock_irqsave(&ni->timer_lock, flags);
-		if (!ni->tx_closing) {
+	spin_lock_irqsave(&ni->timer_lock, flags);
+	if (ni->tx_closing) {
+		WRITE_ONCE(ni->timer_armed, false);
+	} else if (need_restart) {
+		hrtimer_forward_now(timer, ns_to_ktime(RTL_NI_TX_TIMER_NS));
+		restart = HRTIMER_RESTART;
+	} else {
+		/*
+		 * Publish "idle" and look once more: a producer that stopped a
+		 * ring after we scanned it saw timer_armed == true and did not
+		 * arm the timer, so its work is only visible to this re-check.
+		 */
+		WRITE_ONCE(ni->timer_armed, false);
+		smp_mb();
+		if (rtl_ni_timer_work_pending(ni)) {
 			WRITE_ONCE(ni->timer_armed, true);
 			hrtimer_forward_now(timer,
 					    ns_to_ktime(RTL_NI_TX_TIMER_NS));
 			restart = HRTIMER_RESTART;
 		}
-		spin_unlock_irqrestore(&ni->timer_lock, flags);
 	}
+	spin_unlock_irqrestore(&ni->timer_lock, flags);
 	return restart;
 }
 
@@ -327,11 +366,48 @@ void rtl_ni_tx_restart(struct rtl9617c_ni *ni)
 		rtl_ni_notify_dma_reset();
 }
 
+/*
+ * A stopped TX queue whose ring has room again was missed by the wake-up
+ * path.  Wake it directly instead of resetting the whole DMA engine, which
+ * drops every in-flight frame on all rings and re-arms the PE VPs.
+ */
+static bool rtl_ni_tx_soft_recover(struct rtl9617c_ni *ni)
+{
+	bool recovered = false;
+	unsigned long flags;
+	unsigned int q;
+
+	for (q = 0; q < ni->dma.num_rings; q++) {
+		struct rtl_ni_dma_ring *ring = &ni->dma.rings[q];
+
+		spin_lock_irqsave(&ring->lock, flags);
+		rtl_ni_dma_ring_reclaim(&ni->dma, ring);
+		dev_warn_ratelimited(ni->dev,
+				     "TX ring %u: head=%u tail=%u hw=%u stopped=%d zc_skbs=%u timer_armed=%d\n",
+				     q, ring->head, ring->tail,
+				     rtl_ni_dma_ring_hw_read(&ni->dma, ring),
+				     ring->stopped, ring->zc_skbs,
+				     READ_ONCE(ni->timer_armed));
+		if (ring->stopped && rtl_ni_dma_ring_avail(ring, 1)) {
+			rtl_ni_wake_ring(ni, ring);
+			recovered = true;
+		}
+		spin_unlock_irqrestore(&ring->lock, flags);
+	}
+	return recovered;
+}
+
 static void rtl_ni_tx_timeout_work_fn(struct work_struct *work)
 {
 	struct rtl9617c_ni *ni = container_of(work, struct rtl9617c_ni,
 					      tx_timeout_work);
 
+	if (rtl_ni_tx_soft_recover(ni)) {
+		dev_warn_ratelimited(ni->dev,
+				     "TX stall cleared by waking stopped ring, no DMA reset\n");
+		rtl_ni_kick_timer(ni);
+		return;
+	}
 	rtl_ni_tx_restart(ni);
 }
 

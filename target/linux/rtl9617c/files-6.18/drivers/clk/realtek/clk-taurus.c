@@ -11,7 +11,6 @@
 #include <linux/of_address.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
-#include <linux/soc/realtek/taurus-vsfc.h>
 #include <linux/stop_machine.h>
 #include <asm/barrier.h>
 
@@ -25,6 +24,8 @@
 #define TAURUS_REG_CPLL0		0x230
 #define TAURUS_REG_EPLL0		0x238
 #define TAURUS_REG_FPLL0		0x240
+#define TAURUS_REG_SYS_INT	0x15c
+#define TAURUS_SYS_INT_CPLL_LOCK	0
 
 #define TAURUS_DIVN_BASE		3
 #define TAURUS_DIVN_SHIFT		0
@@ -531,107 +532,6 @@ static unsigned long taurus_cpu_recalc_rate(struct clk_hw *hw,
 	return (unsigned long)result;
 }
 
-struct taurus_cpu_switch_ctx {
-	struct taurus_cpu_daemon *cpud;
-	u32 div;
-	u32 last_cplldiv;
-};
-
-static int taurus_cpu_park_f2c_fn(void *data)
-{
-	struct taurus_cpu_switch_ctx *ctx = data;
-	struct taurus_cpu_daemon *cpud = ctx->cpud;
-	void __iomem *cplldiv_reg = cpud->reg + TAURUS_REG_CPLLDIV;
-	unsigned long flags;
-	u32 cplldiv;
-
-	spin_lock_irqsave(cpud->lock, flags);
-	cplldiv = readl(cplldiv_reg);
-	cplldiv |= BIT(TAURUS_CPLLDIV_CF_SEL);
-	writel(cplldiv, cplldiv_reg);
-	cplldiv = readl(cplldiv_reg);
-	taurus_clk_sync_barrier();
-	spin_unlock_irqrestore(cpud->lock, flags);
-
-	ctx->last_cplldiv = cplldiv;
-	if (!(cplldiv & BIT(TAURUS_CPLLDIV_CF_SEL)))
-		return -EIO;
-
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
-	taurus_clk_sync_barrier();
-	return 0;
-}
-
-static int taurus_cpu_latch_and_return_cpll_fn(void *data)
-{
-	struct taurus_cpu_switch_ctx *ctx = data;
-	struct taurus_cpu_daemon *cpud = ctx->cpud;
-	void __iomem *cplldiv_reg = cpud->reg + TAURUS_REG_CPLLDIV;
-	unsigned long flags;
-	u32 cplldiv;
-
-	spin_lock_irqsave(cpud->lock, flags);
-	cplldiv = readl(cplldiv_reg);
-	cplldiv &= ~clk_mask(TAURUS_CPLLDIV_CORTEX_WIDTH);
-	cplldiv |= (ctx->div << 1);
-	cplldiv |= BIT(TAURUS_CPLLDIV_OVERRIDE) | BIT(TAURUS_CPLLDIV_MODE_OVERRIDE);
-	writel(cplldiv, cplldiv_reg);
-	readl(cplldiv_reg);
-	taurus_clk_sync_barrier();
-	spin_unlock_irqrestore(cpud->lock, flags);
-
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
-
-	spin_lock_irqsave(cpud->lock, flags);
-	cplldiv = readl(cplldiv_reg);
-	cplldiv &= ~BIT(TAURUS_CPLLDIV_CF_SEL);
-	writel(cplldiv, cplldiv_reg);
-	cplldiv = readl(cplldiv_reg);
-	taurus_clk_sync_barrier();
-	spin_unlock_irqrestore(cpud->lock, flags);
-
-	ctx->last_cplldiv = cplldiv;
-	if (cplldiv & BIT(TAURUS_CPLLDIV_CF_SEL))
-		return -EIO;
-
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
-	taurus_clk_sync_barrier();
-	return 0;
-}
-
-static int taurus_cpu_div_only_switch_fn(void *data)
-{
-	int ret;
-
-	ret = taurus_cpu_park_f2c_fn(data);
-	if (ret)
-		return ret;
-
-	return taurus_cpu_latch_and_return_cpll_fn(data);
-}
-
-static int taurus_cpu_run_quiesced(struct taurus_cpu_daemon *cpud,
-				   cpu_stop_fn_t fn,
-				   struct taurus_cpu_switch_ctx *ctx)
-{
-	int ret;
-
-	/*
-	 * Quiesce sibling Cortex-A55 cores across asynchronous CF_SEL mux and
-	 * div_cortex register writes so no core executes instructions or cache
-	 * transactions on a transitioning shared cluster clock.
-	 * Use cpus_read_trylock() to avoid deadlocking if called from CPU hotplug.
-	 */
-	if (system_state == SYSTEM_RUNNING && !cpud->rebooting &&
-	    num_online_cpus() > 1 && cpus_read_trylock()) {
-		ret = stop_machine_cpuslocked(fn, ctx, NULL);
-		cpus_read_unlock();
-		return ret;
-	}
-
-	return fn(ctx);
-}
-
 static long taurus_cpu_round_rate(struct clk_hw *hw, unsigned long rate,
 				  unsigned long *parent_rate)
 {
@@ -652,18 +552,102 @@ static long taurus_cpu_round_rate(struct clk_hw *hw, unsigned long rate,
 	return *parent_rate;
 }
 
+static int taurus_cpu_wait_cpll_lock(struct taurus_cpu_daemon *cpud)
+{
+	void __iomem *int_reg = cpud->reg + TAURUS_REG_SYS_INT;
+	unsigned int i;
+
+	for (i = 0; i < TAURUS_DELAY_PLL_FOR_LOCK / 10; i++) {
+		if (readl(int_reg) & BIT(TAURUS_SYS_INT_CPLL_LOCK))
+			return 0;
+		udelay(10);
+	}
+
+	return -ETIMEDOUT;
+}
+
+static int taurus_cpu_program_clock(struct taurus_cpu_daemon *cpud, u32 div,
+				    u32 prediv, u32 divn)
+{
+	void __iomem *cplldiv_reg = cpud->reg + TAURUS_REG_CPLLDIV;
+	void __iomem *cpll0_reg = cpud->reg + TAURUS_REG_CPLL0;
+	unsigned long flags;
+	u32 v;
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cplldiv_reg);
+	writel(v | BIT(TAURUS_CPLLDIV_CF_SEL), cplldiv_reg);
+	readl(cplldiv_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+
+	v = readl(cplldiv_reg);
+	if (!(v & BIT(TAURUS_CPLLDIV_CF_SEL)))
+		return -EIO;
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cpll0_reg);
+	v &= ~(clk_mask(TAURUS_CPLL_RSTB_WIDTH) << TAURUS_CPLL_RSTB_SHIFT);
+	writel(v, cpll0_reg);
+	readl(cpll0_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+	udelay(TAURUS_DELAY_PLL_FOR_RESET);
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cpll0_reg);
+	v &= ~(clk_mask(TAURUS_DIVN_WIDTH) << TAURUS_DIVN_SHIFT);
+	v |= (divn - TAURUS_DIVN_BASE) << TAURUS_DIVN_SHIFT;
+	v &= ~(clk_mask(TAURUS_PREDIV_WIDTH) << TAURUS_PREDIV_SHIFT);
+	v |= (prediv - TAURUS_PREDIV_BASE) << TAURUS_PREDIV_SHIFT;
+	writel(v, cpll0_reg);
+	readl(cpll0_reg);
+	v = readl(cplldiv_reg);
+	writel(v | BIT(TAURUS_CPLLDIV_MODE_OVERRIDE), cplldiv_reg);
+	readl(cplldiv_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cpll0_reg);
+	v |= BIT(TAURUS_CPLL_RSTB_SHIFT);
+	writel(v, cpll0_reg);
+	readl(cpll0_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+	if (taurus_cpu_wait_cpll_lock(cpud))
+		pr_warn("taurus-clk: CPLL lock timeout, continuing\n");
+	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cplldiv_reg);
+	v &= ~clk_mask(TAURUS_CPLLDIV_CORTEX_WIDTH);
+	v |= div << 1;
+	v |= BIT(TAURUS_CPLLDIV_OVERRIDE);
+	writel(v, cplldiv_reg);
+	readl(cplldiv_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+
+	spin_lock_irqsave(cpud->lock, flags);
+	v = readl(cplldiv_reg);
+	v &= ~BIT(TAURUS_CPLLDIV_CF_SEL);
+	writel(v, cplldiv_reg);
+	readl(cplldiv_reg);
+	spin_unlock_irqrestore(cpud->lock, flags);
+	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+
+	return 0;
+}
+
 static int taurus_cpu_apply_rate_locked(struct taurus_cpu_daemon *cpud,
 					unsigned long rate)
 {
 	void __iomem *cplldiv_reg = cpud->reg + TAURUS_REG_CPLLDIV;
 	void __iomem *cpll0_reg = cpud->reg + TAURUS_REG_CPLL0;
-	u32 cpll0, cplldiv, fpll0, pediv, cur_divn, cur_prediv, cur_div, cur_rstb;
+	u32 cpll0, cplldiv, fpll0, pediv;
 	unsigned long ref_rate;
 	unsigned long long target;
 	u32 mult = 0, div = 0, prediv = 0, divn = 0;
 	unsigned long flags = 0;
-	bool need_pll_reprog;
-	int i;
+	int ret, i;
 
 	ref_rate = cpud->ref_rate;
 	for (i = 0; i < ARRAY_SIZE(taurus_cpu_rate_table); i++) {
@@ -700,119 +684,19 @@ static int taurus_cpu_apply_rate_locked(struct taurus_cpu_daemon *cpud,
 	pediv = readl(cpud->reg + TAURUS_REG_PEDIV);
 	spin_unlock_irqrestore(cpud->lock, flags);
 
-	cur_divn = (cpll0 & clk_mask(TAURUS_DIVN_WIDTH)) + TAURUS_DIVN_BASE;
-	cur_prediv = ((cpll0 >> TAURUS_PREDIV_SHIFT) & clk_mask(TAURUS_PREDIV_WIDTH)) +
-		     TAURUS_PREDIV_BASE;
-	cur_div = (cplldiv & clk_mask(TAURUS_CPLLDIV_CORTEX_WIDTH)) >> 1;
-	if (cur_div == 0)
-		cur_div = 1;
-	cur_rstb = (cpll0 >> TAURUS_CPLL_RSTB_SHIFT) & clk_mask(TAURUS_CPLL_RSTB_WIDTH);
-
-	if (!(cplldiv & BIT(TAURUS_CPLLDIV_CF_SEL)) && cur_rstb == 1 &&
-	    cur_divn == divn && cur_prediv == prediv && cur_div == div)
-		return 0;
-
-	need_pll_reprog = (cur_rstb != 1) || (cur_divn != divn) ||
-			  (cur_prediv != prediv);
-
-	/* Never disturb CPLL while Packet Engine is clocked from it. */
-	if (need_pll_reprog && (pediv & BIT(TAURUS_PEDIV_OFFLOAD_SEL)))
+	if (pediv & BIT(TAURUS_PEDIV_OFFLOAD_SEL))
 		return -EBUSY;
 
-	/* Never park the CPU onto a stopped FPLL. */
 	if (!((fpll0 >> TAURUS_CPLL_RSTB_SHIFT) & clk_mask(TAURUS_CPLL_RSTB_WIDTH)))
 		return -EIO;
 
-	{
-		struct taurus_cpu_switch_ctx sw = {
-			.cpud = cpud,
-			.div = div,
-			.last_cplldiv = cplldiv,
-		};
-		bool vsfc_was_on = taurus_vsfc_quiesce();
-		int ret = 0;
-
-		if (!need_pll_reprog) {
-			/* Fast divider-only path (~60 us) under SMP quiesce. */
-			ret = taurus_cpu_run_quiesced(cpud,
-						      taurus_cpu_div_only_switch_fn,
-						      &sw);
-			if (ret) {
-				pr_err("taurus-clk: divider-only switch failed (cplldiv=0x%08x)\n",
-				       sw.last_cplldiv);
-				goto out_resume_vsfc;
-			}
-		} else {
-			/* Step 1: Quiesce all cores and park CPU mux onto F2C (FPLL). */
-			ret = taurus_cpu_run_quiesced(cpud,
-						      taurus_cpu_park_f2c_fn,
-						      &sw);
-			if (ret) {
-				pr_err("taurus-clk: failed to park CPU mux on F2C (cplldiv=0x%08x)\n",
-				       sw.last_cplldiv);
-				goto out_resume_vsfc;
-			}
-
-			/* Step 2: Reprogram CPLL safely while running from F2C. */
-			spin_lock_irqsave(cpud->lock, flags);
-			cpll0 = readl(cpll0_reg);
-			cpll0 &= ~(clk_mask(TAURUS_CPLL_RSTB_WIDTH) << TAURUS_CPLL_RSTB_SHIFT);
-			writel(cpll0, cpll0_reg);
-			cpll0 = readl(cpll0_reg);
-			spin_unlock_irqrestore(cpud->lock, flags);
-
-			if (cpll0 & (clk_mask(TAURUS_CPLL_RSTB_WIDTH) << TAURUS_CPLL_RSTB_SHIFT)) {
-				pr_err("taurus-clk: failed to assert CPLL_RSTB (cpll0=0x%08x)\n",
-				       cpll0);
-				ret = -EIO;
-				goto out_resume_vsfc;
-			}
-			udelay(TAURUS_DELAY_PLL_FOR_RESET);
-
-			spin_lock_irqsave(cpud->lock, flags);
-			cpll0 = readl(cpll0_reg);
-			cpll0 &= ~(clk_mask(TAURUS_DIVN_WIDTH) << TAURUS_DIVN_SHIFT);
-			cpll0 |= (divn - TAURUS_DIVN_BASE) << TAURUS_DIVN_SHIFT;
-			cpll0 &= ~(clk_mask(TAURUS_PREDIV_WIDTH) << TAURUS_PREDIV_SHIFT);
-			cpll0 |= (prediv - TAURUS_PREDIV_BASE) << TAURUS_PREDIV_SHIFT;
-			writel(cpll0, cpll0_reg);
-			readl(cpll0_reg);
-
-			cplldiv = readl(cplldiv_reg);
-			cplldiv |= BIT(TAURUS_CPLLDIV_MODE_OVERRIDE);
-			writel(cplldiv, cplldiv_reg);
-			readl(cplldiv_reg);
-
-			cpll0 = readl(cpll0_reg);
-			cpll0 &= ~(clk_mask(TAURUS_CPLL_RSTB_WIDTH) << TAURUS_CPLL_RSTB_SHIFT);
-			cpll0 |= BIT(TAURUS_CPLL_RSTB_SHIFT);
-			writel(cpll0, cpll0_reg);
-			readl(cpll0_reg);
-			spin_unlock_irqrestore(cpud->lock, flags);
-
-			if (cpud->rebooting || system_state != SYSTEM_RUNNING)
-				udelay(TAURUS_DELAY_PLL_FOR_LOCK);
-			else
-				usleep_range(TAURUS_DELAY_PLL_FOR_LOCK,
-					     TAURUS_DELAY_PLL_FOR_LOCK + 500);
-
-			/* Step 3+4: Quiesce all cores, latch divider, switch mux back to CPLL. */
-			ret = taurus_cpu_run_quiesced(cpud,
-						      taurus_cpu_latch_and_return_cpll_fn,
-						      &sw);
-			if (ret) {
-				pr_err("taurus-clk: failed to switch CPU mux back to CPLL (cplldiv=0x%08x)\n",
-				       sw.last_cplldiv);
-				goto out_resume_vsfc;
-			}
-		}
-
-		pr_debug("taurus-clk: change CPU frequency to %lu MHz\n", rate / 1000000);
-
-out_resume_vsfc:
-		taurus_vsfc_resume(vsfc_was_on);
+	ret = taurus_cpu_program_clock(cpud, div, prediv, divn);
+	if (ret)
 		return ret;
-	}
+
+	pr_debug("taurus-clk: change CPU frequency to %lu MHz\n", rate / 1000000);
+
+	return 0;
 }
 
 static int taurus_cpu_set_rate(struct clk_hw *hw, unsigned long rate,
