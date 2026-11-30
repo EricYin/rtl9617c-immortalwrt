@@ -11,9 +11,6 @@ rtl9617c-ni-$(CONFIG_RTL9617C_FE) += fe/fe_main.o fe/fe_hw.o fe/fe_itu.o \
 				     fe/fe_bridge.o fe/fe_mcast.o \
 				     fe/fe_napt6.o fe/fe_tunnel.o fe/fe_cls.o
 
-obj-$(CONFIG_RTL9617C_PE_RADIO) += rtl9617c-pe-radio.o
-rtl9617c-pe-radio-y := pe/pe-core.o
-
 obj-$(CONFIG_RTL9617C_WIFI) += rtl9617c-wifi.o
 
 obj-$(CONFIG_RTL9617C_BOSA) += rtl9617c-bosa.o

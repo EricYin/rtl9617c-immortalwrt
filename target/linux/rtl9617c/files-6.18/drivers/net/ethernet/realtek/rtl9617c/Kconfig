@@ -46,15 +46,6 @@ config RTL9617C_PON
 	  EPON, GPON and XG(S)-PON MAC of Realtek RTL9617C SoCs.
 	  The module will be called rtl9617c-pon.
 
-config RTL9617C_PE_RADIO
-	tristate "Packet Engine radio firmware loader (WFO)"
-	depends on ARCH_REALTEK_TAURUS || COMPILE_TEST
-	select FW_LOADER
-	help
-	  Loads bare-metal MIPS32 Packet Engine firmware (pe-radio.bin) onto
-	  PE0 and PE1 for hardware Wi-Fi offload (WFO) on RTL9617C SoCs.
-	  The module will be called rtl9617c-pe-radio.
-
 config RTL9617C_WIFI
 	tristate "Wi-Fi hardware data path (WFO)"
 	depends on RTL9617C_FE
