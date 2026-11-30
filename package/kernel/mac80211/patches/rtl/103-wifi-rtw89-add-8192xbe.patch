@@ -672,15 +672,15 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
 +	efuse->valid = is_valid_ether_addr(efuse->addr);
 +	rtw8192xb_efuse_parsing_tssi(rtwdev, map);
 +
++	if (rtw89_is_ap_fw(rtwdev))
++		efuse->xtal_cap = 0x7f;
++
 +	cal = rtw89_factory_cal_get(rtwdev);
 +	if (cal) {
 +		rtw89_factory_fill_efuse(efuse, cal);
 +		rtw89_factory_fill_gain(rtwdev, cal);
 +		rtw89_factory_fill_tssi(rtwdev, cal);
 +	}
-+
-+	if (rtw89_is_ap_fw(rtwdev))
-+		efuse->xtal_cap = 0x7f;
 +
 +	return 0;
 +}

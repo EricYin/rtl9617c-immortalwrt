@@ -208,6 +208,30 @@
  	ieee80211_iterate_stations_atomic(rtwdev->hw,
  					  rtw89_phy_ra_update_sta_iter,
  					  rtwdev);
+@@ -2574,14 +2644,21 @@
+ {
+ 	struct rtw89_txpwr_byrate *byr_head;
+ 	s8 *byr;
++	s8 val;
+ 
+ 	if (rate_desc->rs == RTW89_RS_CCK)
+ 		band = RTW89_BAND_2G;
+ 
+ 	byr_head = &rtwdev->byr[band][bw];
+ 	byr = rtw89_phy_raw_byr_seek(rtwdev, byr_head, rate_desc);
+-
+-	return rtw89_phy_txpwr_rf_to_mac(rtwdev, *byr);
++	val = rtw89_phy_txpwr_rf_to_mac(rtwdev, *byr);
++
++	if (rate_desc->rs != RTW89_RS_OFFSET && rtw89_is_ap_fw(rtwdev) &&
++	    rtwdev->chip->chip_gen == RTW89_CHIP_AX &&
++	    rtwdev->efuse.rfe_type >= 51)
++		val = min_t(s8, val, rtw89_phy_get_user_txpwr_limit(rtwdev));
++
++	return val;
+ }
+ 
+ static u8 rtw89_channel_6g_to_idx(struct rtw89_dev *rtwdev, u8 channel_6g)
 @@ -3402,7 +3472,8 @@
  		ra_report->txrate.nss  = format_v1 ?
  			u8_get_bits(rate, RTW89_RA_RATE_MASK_NSS_V1) + 1 :
@@ -218,3 +242,63 @@
  			ra_report->txrate.he_gi = NL80211_RATE_INFO_HE_GI_0_8;
  		else if (giltf == RTW89_GILTF_2XHE16 || giltf == RTW89_GILTF_1XHE16)
  			ra_report->txrate.he_gi = NL80211_RATE_INFO_HE_GI_1_6;
+--- a/drivers/net/wireless/realtek/rtw89/rtw8192xb_table_ap.c
++++ b/drivers/net/wireless/realtek/rtw89/rtw8192xb_table_ap.c
+@@ -10070,17 +10070,17 @@
+ };
+ 
+ static const struct rtw89_txpwr_byrate_cfg rtw89_8192xb_ap_rfe54_txpwr_byrate[] = {
+-	{ 0, 0, 0, 0, 4, 0x64646464, },
+-	{ 0, 0, 1, 0, 4, 0x60646464, },
+-	{ 0, 0, 1, 4, 4, 0x54585c60, },
+-	{ 0, 0, 2, 0, 4, 0x60606060, },
+-	{ 0, 0, 2, 4, 4, 0x5054585c, },
+-	{ 0, 0, 2, 8, 4, 0x48484c50, },
+-	{ 0, 0, 3, 0, 4, 0x60606060, },
+-	{ 0, 1, 2, 0, 4, 0x60606060, },
+-	{ 0, 1, 2, 4, 4, 0x5054585c, },
+-	{ 0, 1, 2, 8, 4, 0x48484c50, },
+-	{ 0, 1, 3, 0, 4, 0x60606060, },
++	{ 0, 0, 0, 0, 4, 0x6c6c6c6c, },
++	{ 0, 0, 1, 0, 4, 0x68686c6c, },
++	{ 0, 0, 1, 4, 4, 0x585c6064, },
++	{ 0, 0, 2, 0, 4, 0x64686868, },
++	{ 0, 0, 2, 4, 4, 0x54585c60, },
++	{ 0, 0, 2, 8, 4, 0x4c4e5054, },
++	{ 0, 0, 3, 0, 4, 0x64686868, },
++	{ 0, 1, 2, 0, 4, 0x64686868, },
++	{ 0, 1, 2, 4, 4, 0x54585c60, },
++	{ 0, 1, 2, 8, 4, 0x4c4e5054, },
++	{ 0, 1, 3, 0, 4, 0x64686868, },
+ 	{ 0, 0, 4, 1, 4, 0x00000000, },
+ 	{ 0, 0, 4, 0, 1, 0x00000000, },
+ 	{ 1, 0, 1, 0, 4, 0x60646464, },
+--- a/drivers/net/wireless/realtek/rtw89/rtw8852c_table_ap.c
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852c_table_ap.c
+@@ -29807,16 +29807,16 @@
+ 	{ 0, 1, 3, 0, 4, 0x50505050, },
+ 	{ 0, 0, 4, 1, 4, 0x00000000, },
+ 	{ 0, 0, 4, 0, 1, 0x00000000, },
+-	{ 1, 0, 1, 0, 4, 0x60606060, },
+-	{ 1, 0, 1, 4, 4, 0x585c6060, },
+-	{ 1, 0, 2, 0, 4, 0x585c5c5c, },
+-	{ 1, 0, 2, 4, 4, 0x50545858, },
+-	{ 1, 0, 2, 8, 4, 0x4444484c, },
+-	{ 1, 0, 3, 0, 4, 0x5c5c5c5c, },
+-	{ 1, 1, 2, 0, 4, 0x585c5c5c, },
+-	{ 1, 1, 2, 4, 4, 0x50545858, },
+-	{ 1, 1, 2, 8, 4, 0x4444484c, },
+-	{ 1, 1, 3, 0, 4, 0x5c5c5c5c, },
++	{ 1, 0, 1, 0, 4, 0x6c6c6c6c, },
++	{ 1, 0, 1, 4, 4, 0x6064686c, },
++	{ 1, 0, 2, 0, 4, 0x64646868, },
++	{ 1, 0, 2, 4, 4, 0x585c6060, },
++	{ 1, 0, 2, 8, 4, 0x4e505254, },
++	{ 1, 0, 3, 0, 4, 0x68686868, },
++	{ 1, 1, 2, 0, 4, 0x64646868, },
++	{ 1, 1, 2, 4, 4, 0x585c6060, },
++	{ 1, 1, 2, 8, 4, 0x4e505254, },
++	{ 1, 1, 3, 0, 4, 0x68686868, },
+ 	{ 1, 0, 4, 0, 4, 0x00000000, },
+ 	{ 2, 0, 1, 0, 4, 0x4c4c4c4c, },
+ 	{ 2, 0, 1, 4, 4, 0x44484c4c, },
