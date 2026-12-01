@@ -713,7 +713,8 @@ static int rtl_ni_qm_wifi_radio_pool_init(struct rtl9617c_ni *ni,
 		 radio->bid_base + radio->eq_bufs - 1, &radio->epp_dma,
 		 rtl_ni_read(ni, RTL_QM_MONITOR1_EQ(eq)),
 		 rtl_ni_read(ni, RTL_QM_MONITOR1_EQ(eq) + 4),
-		 rtl_ni_read(ni, RTL_QM_EQM_PA_REQ(eq)) & RTL_QM_EQM_PA_REQ_CNT);
+		 (u32)(rtl_ni_read(ni, RTL_QM_EQM_PA_REQ(eq)) &
+		       RTL_QM_EQM_PA_REQ_CNT));
 	return 0;
 }
 
