@@ -38,13 +38,14 @@
  {
 --- a/net/ipv4/ip_output.c
 +++ b/net/ipv4/ip_output.c
-@@ -234,6 +234,19 @@
+@@ -234,6 +234,20 @@
  		int res;
  
  		sock_confirm_neigh(skb, neigh);
 +#if IS_ENABLED(CONFIG_RTL9617C_WIFI) && IS_BUILTIN(CONFIG_BRIDGE)
 +		if (!is_v6gw && rt->rt_type == RTN_UNICAST &&
-+		    sk && sk == skb->sk && sk->sk_type == SOCK_DGRAM &&
++		    sk && sk == skb->sk && sk_fullsock(sk) &&
++		    sk->sk_type == SOCK_DGRAM &&
 +		    sk->sk_protocol == IPPROTO_UDP && !ip_is_fragment(ip_hdr(skb)) &&
 +		    skb->dev == dev && netif_is_bridge_master(dev) &&
 +		    (READ_ONCE(neigh->nud_state) & NUD_CONNECTED) &&
