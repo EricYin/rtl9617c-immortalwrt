@@ -358,7 +358,7 @@
  
  static int rtw89_ops_sta_state(struct ieee80211_hw *hw,
  			       struct ieee80211_vif *vif,
-@@ -994,10 +1062,14 @@
+@@ -994,13 +1062,18 @@
  			rtw89_err(rtwdev, "failed to add key to sec cam\n");
  			return ret;
  		}
@@ -373,7 +373,12 @@
  		flush_work(&rtwdev->txq_work);
  		rtw89_hci_flush_queues(rtwdev, BIT(rtwdev->hw->queues) - 1,
  				       false);
-@@ -1028,8 +1100,13 @@
+-		rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, false);
++		if (!rtw89_wfo_active(rtwdev))
++			rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, false);
+ 		ret = rtw89_cam_sec_key_del(rtwdev, vif, sta, key, true);
+ 		if (ret) {
+@@ -1028,8 +1101,13 @@
  	lockdep_assert_wiphy(rtwdev->hw->wiphy);
  
  	switch (params->action) {
