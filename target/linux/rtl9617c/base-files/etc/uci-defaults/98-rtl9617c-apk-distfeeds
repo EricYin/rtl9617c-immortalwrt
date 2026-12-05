@@ -6,6 +6,8 @@ if [ -f "$distfeeds" ]; then
 	sed -i \
 		-e 's|^\(http://.*/targets/rtl9617c/.*packages\.adb\)$|# \1|' \
 		-e 's|^\(https://.*/targets/rtl9617c/.*packages\.adb\)$|# \1|' \
+		-e 's|^\(http://.*/packages/[^/]*/rtl9617c/packages\.adb\)$|# \1|' \
+		-e 's|^\(https://.*/packages/[^/]*/rtl9617c/packages\.adb\)$|# \1|' \
 		-e 's|^\(http://.*/packages/[^/]*/video/packages\.adb\)$|# \1|' \
 		-e 's|^\(https://.*/packages/[^/]*/video/packages\.adb\)$|# \1|' \
 		"$distfeeds"
