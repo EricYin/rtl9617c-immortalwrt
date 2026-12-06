@@ -129,4 +129,15 @@ define Device/tianyi_tyfza1_4ge_asic
 endef
 TARGET_DEVICES += tianyi_tyfza1_4ge_asic
 
+define Device/youhua_pt1570_r10_4ge
+  DEVICE_VENDOR := Youhua
+  DEVICE_MODEL := PT1570-R10
+  DEVICE_VARIANT := 4GE
+  SUPPORTED_DEVICES += youhua,pt1570-r10-4ge
+  DEVICE_DTS := rtl9617c-pt1570-r10-4ge
+  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) \
+	wpad-mbedtls kmod-rtw89-8852ce kmod-rtw89-8192xbe
+endef
+TARGET_DEVICES += youhua_pt1570_r10_4ge
+
 $(eval $(call BuildImage))
