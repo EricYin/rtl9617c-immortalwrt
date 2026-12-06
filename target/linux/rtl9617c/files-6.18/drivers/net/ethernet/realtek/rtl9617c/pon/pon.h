@@ -89,6 +89,12 @@ struct rtl9617c_pon {
 	struct device *ni_dev;
 	struct device *bosa_dev;
 	char factory_serial_number[17];
+	char factory_vendor_id[17];
+	char factory_oam_model[17];
+	char factory_equipment_id[33];
+	char factory_hardware_version[33];
+	char factory_software_version[33];
+	char factory_omcc_version[17];
 	struct gpio_desc *tx_disable;
 	void __iomem *control;
 	void __iomem *mac;
