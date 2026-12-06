@@ -11,32 +11,9 @@ Subject: [PATCH] wifi: rtw89: add AP-mode GPIO8 LEDs and silence missing WoWLAN 
    bind `netdev` link/rx/tx triggers automatically.
 
 ---
---- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/core.h
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/core.h
-@@ -10,6 +10,7 @@
- #include <linux/dmi.h>
- #include <linux/firmware.h>
- #include <linux/iopoll.h>
-+#include <linux/leds.h>
- #include <linux/workqueue.h>
- #include <net/mac80211.h>
- 
-@@ -6617,6 +6618,12 @@
- 	struct rtw89_debugfs *debugfs;
- 	struct rtw89_vif *pure_monitor_mode_vif;
- 
-+#ifdef CONFIG_LEDS_CLASS
-+	struct mutex ap_led_lock;
-+	struct led_classdev ap_led;
-+	bool ap_led_registered;
-+#endif
-+
- 	/* HCI related data, keep last */
- 	u8 priv[] __aligned(sizeof(void *));
- };
---- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/core.c
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/core.c
-@@ -7621,6 +7621,69 @@
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -7621,6 +7621,69 @@ static void rtw89_core_unregister_hw(struct rtw89_dev *rtwdev)
  	ieee80211_unregister_hw(hw);
  }
  
@@ -106,7 +83,7 @@ Subject: [PATCH] wifi: rtw89: add AP-mode GPIO8 LEDs and silence missing WoWLAN 
  int rtw89_core_register(struct rtw89_dev *rtwdev)
  {
  	int ret;
-@@ -7633,6 +7696,7 @@
+@@ -7633,6 +7696,7 @@ int rtw89_core_register(struct rtw89_dev *rtwdev)
  
  	rtw89_phy_dm_init_data(rtwdev);
  	rtw89_debugfs_init(rtwdev);
@@ -114,7 +91,7 @@ Subject: [PATCH] wifi: rtw89: add AP-mode GPIO8 LEDs and silence missing WoWLAN 
  
  	return 0;
  }
-@@ -7640,6 +7704,7 @@
+@@ -7640,6 +7704,7 @@ EXPORT_SYMBOL(rtw89_core_register);
  
  void rtw89_core_unregister(struct rtw89_dev *rtwdev)
  {
@@ -122,9 +99,32 @@ Subject: [PATCH] wifi: rtw89: add AP-mode GPIO8 LEDs and silence missing WoWLAN 
  	rtw89_core_unregister_hw(rtwdev);
  
  	rtw89_debugfs_deinit(rtwdev);
---- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/fw.c
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/fw.c
-@@ -1082,7 +1082,7 @@
+--- a/drivers/net/wireless/realtek/rtw89/core.h
++++ b/drivers/net/wireless/realtek/rtw89/core.h
+@@ -10,6 +10,7 @@
+ #include <linux/dmi.h>
+ #include <linux/firmware.h>
+ #include <linux/iopoll.h>
++#include <linux/leds.h>
+ #include <linux/workqueue.h>
+ #include <net/mac80211.h>
+ 
+@@ -6617,6 +6618,12 @@ struct rtw89_dev {
+ 	struct rtw89_debugfs *debugfs;
+ 	struct rtw89_vif *pure_monitor_mode_vif;
+ 
++#ifdef CONFIG_LEDS_CLASS
++	struct mutex ap_led_lock;
++	struct led_classdev ap_led;
++	bool ap_led_registered;
++#endif
++
+ 	/* HCI related data, keep last */
+ 	u8 priv[] __aligned(sizeof(void *));
+ };
+--- a/drivers/net/wireless/realtek/rtw89/fw.c
++++ b/drivers/net/wireless/realtek/rtw89/fw.c
+@@ -1082,7 +1082,7 @@ normal_done:
  		return ret;
  
  	/* It still works if wowlan firmware isn't existing. */

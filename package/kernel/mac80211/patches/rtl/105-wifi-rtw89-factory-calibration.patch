@@ -2,14 +2,15 @@ From: lyq1996 <lyq123233@163.com>
 Subject: [PATCH] wifi: rtw89: read factory calibration from an nvmem cell
 
 Fill RFE type, efuse, gain and TSSI data from the wifi-calibration
-nvmem cell when the efuse is blank.
+nvmem cell when the efuse is blank, and add a helper to read the
+physical efuse DDV map.
 
 Signed-off-by: lyq1996 <lyq123233@163.com>
----
-Index: backports-7.2/drivers/net/wireless/realtek/rtw89/Makefile
-===================================================================
---- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/Makefile
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/Makefile
+
+diff --git a/drivers/net/wireless/realtek/rtw89/Makefile b/drivers/net/wireless/realtek/rtw89/Makefile
+index a36e725..76172b1 100644
+--- a/drivers/net/wireless/realtek/rtw89/Makefile
++++ b/drivers/net/wireless/realtek/rtw89/Makefile
 @@ -18,7 +18,8 @@ rtw89_core-y += core.o \
  		chan.o \
  		ser.o \
@@ -20,11 +21,64 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/Makefile
  
  rtw89_core-$(CONFIG_PM) += wow.o
  
-Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
-===================================================================
+diff --git a/drivers/net/wireless/realtek/rtw89/core.h b/drivers/net/wireless/realtek/rtw89/core.h
+index 15e553d..81659a8 100644
+--- a/drivers/net/wireless/realtek/rtw89/core.h
++++ b/drivers/net/wireless/realtek/rtw89/core.h
+@@ -6453,6 +6453,8 @@ struct rtw89_io_ops {
+ 			 u32 addr, u32 mask, u32 data);
+ };
+ 
++struct rtw89_factory_cal;
++
+ struct rtw89_dev {
+ 	struct ieee80211_hw *hw;
+ 	struct device *dev;
+@@ -6465,6 +6467,7 @@ struct rtw89_dev {
+ 	struct rtw89_hw_scan_info scan_info;
+ 	const struct rtw89_chip_info *chip;
+ 	const struct rtw89_chip_variant *variant;
++	struct rtw89_factory_cal *factory_cal;
+ 	const struct rtw89_pci_info *pci_info;
+ 	const struct rtw89_rfe_parms *rfe_parms;
+ 	struct rtw89_hal hal;
+diff --git a/drivers/net/wireless/realtek/rtw89/efuse.c b/drivers/net/wireless/realtek/rtw89/efuse.c
+index 89d4b1b..9e238bd 100644
+--- a/drivers/net/wireless/realtek/rtw89/efuse.c
++++ b/drivers/net/wireless/realtek/rtw89/efuse.c
+@@ -137,6 +137,13 @@ static int rtw89_dump_physical_efuse_map_ddv(struct rtw89_dev *rtwdev, u8 *map,
+ 	return 0;
+ }
+ 
++int rtw89_efuse_read_phys_ddv(struct rtw89_dev *rtwdev, u8 *map,
++			      u32 addr, u32 size)
++{
++	return rtw89_dump_physical_efuse_map_ddv(rtwdev, map, addr, size);
++}
++EXPORT_SYMBOL(rtw89_efuse_read_phys_ddv);
++
+ int rtw89_cnv_efuse_state_ax(struct rtw89_dev *rtwdev, bool idle)
+ {
+ 	return 0;
+diff --git a/drivers/net/wireless/realtek/rtw89/efuse.h b/drivers/net/wireless/realtek/rtw89/efuse.h
+index a14a9df..2fcbfc4 100644
+--- a/drivers/net/wireless/realtek/rtw89/efuse.h
++++ b/drivers/net/wireless/realtek/rtw89/efuse.h
+@@ -23,6 +23,8 @@ struct rtw89_efuse_block_cfg {
+ 
+ int rtw89_parse_efuse_map_ax(struct rtw89_dev *rtwdev);
+ int rtw89_parse_phycap_map_ax(struct rtw89_dev *rtwdev);
++int rtw89_efuse_read_phys_ddv(struct rtw89_dev *rtwdev, u8 *map,
++			      u32 addr, u32 size);
+ int rtw89_cnv_efuse_state_ax(struct rtw89_dev *rtwdev, bool idle);
+ int rtw89_parse_efuse_map_be(struct rtw89_dev *rtwdev);
+ int rtw89_parse_phycap_map_be(struct rtw89_dev *rtwdev);
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw89_factory.c b/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
+new file mode 100644
+index 0000000..8d15e7d
 --- /dev/null
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
-@@ -0,0 +1,233 @@
++++ b/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
+@@ -0,0 +1,227 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +
 +#include <linux/nvmem-consumer.h>
@@ -115,15 +169,6 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
 +
 +	ether_addr_copy(cal->mac, blk + RTW89_FACTORY_CAL_OFF_MAC);
 +
-+	ofst = RTW89_FACTORY_CAL_OFF_DIFF;
-+	for (i = 0; i < RTW89_FACTORY_PATH_NUM; i++)
-+		for (j = 0; j < RTW89_FACTORY_TSSI_DIFF_NUM; j++) {
-+			cal->tssi_gain_diff[i][j] =
-+				(s8)blk[ofst + i * RTW89_FACTORY_TSSI_DIFF_NUM + j];
-+			cal->tssi_cw_diff[i][j] =
-+				(s8)blk[ofst + (RTW89_FACTORY_PATH_NUM + i) * RTW89_FACTORY_TSSI_DIFF_NUM + j];
-+		}
-+
 +	ofst = RTW89_FACTORY_CAL_OFF_BW_DIFF;
 +	for (i = 0; i < RTW89_FACTORY_PATH_NUM; i++)
 +		for (j = 0; j < RTW89_FACTORY_TSSI_BW_NUM; j++) {
@@ -143,14 +188,17 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
 +	if (cal)
 +		return cal->valid ? cal : NULL;
 +
++	ret = rtw89_factory_nvmem_read(rtwdev, RTW89_FACTORY_CELL_NAME,
++				       &buf, &len);
++	if (ret == -EPROBE_DEFER)
++		return NULL;
++
 +	cal = devm_kzalloc(rtwdev->dev, sizeof(*cal), GFP_KERNEL);
 +	if (!cal)
 +		return NULL;
 +
 +	rtwdev->factory_cal = cal;
 +
-+	ret = rtw89_factory_nvmem_read(rtwdev, RTW89_FACTORY_CELL_NAME,
-+				       &buf, &len);
 +	if (ret)
 +		return NULL;
 +
@@ -258,11 +306,12 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.c
 +	return cal->tssi_bw_diff[path][bw][group_1st];
 +}
 +EXPORT_SYMBOL(rtw89_factory_get_tssi_bw_diff);
-Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.h
-===================================================================
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw89_factory.h b/drivers/net/wireless/realtek/rtw89/rtw89_factory.h
+new file mode 100644
+index 0000000..2454149
 --- /dev/null
-+++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.h
-@@ -0,0 +1,46 @@
++++ b/drivers/net/wireless/realtek/rtw89/rtw89_factory.h
+@@ -0,0 +1,44 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +
 +#ifndef __RTW89_FACTORY_H__
@@ -290,8 +339,6 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw89_factory.h
 +	s8 tssi_cck[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_CCK_NUM];
 +	s8 tssi_mcs_2g[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_MCS_2G_NUM];
 +	s8 tssi_mcs_5g[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_MCS_5G_NUM];
-+	s8 tssi_gain_diff[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_DIFF_NUM];
-+	s8 tssi_cw_diff[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_DIFF_NUM];
 +	s8 tssi_bw_diff[RTW89_FACTORY_PATH_NUM][RTW89_FACTORY_TSSI_BW_NUM]
 +		       [RTW89_FACTORY_TSSI_MCS_5G_NUM];
 +};
