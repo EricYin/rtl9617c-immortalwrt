@@ -536,7 +536,8 @@ static void rtl_ni_qm_wifi_radio_free_mem(struct rtl9617c_ni *ni,
 static bool rtl_ni_qm_has_wifi_wfo(void)
 {
 	return of_machine_is_compatible("tianyi,tyfza1-2p5g") ||
-	       of_machine_is_compatible("tianyi,tyfza1-4ge");
+	       of_machine_is_compatible("tianyi,tyfza1-4ge") ||
+	       of_machine_is_compatible("tianyi,tyfza1-2p5g-asic");
 }
 
 static int rtl_ni_qm_wifi_radio_alloc_mem(struct rtl9617c_ni *ni,

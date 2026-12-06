@@ -70,7 +70,8 @@ platform_check_image() {
 	youhua,pt1500-h10-2p5g|\
 	youhua,pt1500-h01-2p5g|\
 	tianyi,tyfza1-2p5g|\
-	tianyi,tyfza1-4ge)
+	tianyi,tyfza1-4ge|\
+	tianyi,tyfza1-2p5g-asic)
 		fit_check_image "$1"
 		return $?
 		;;
@@ -91,7 +92,8 @@ platform_do_upgrade() {
 	youhua,pt1500-h10-2p5g|\
 	youhua,pt1500-h01-2p5g|\
 	tianyi,tyfza1-2p5g|\
-	tianyi,tyfza1-4ge)
+	tianyi,tyfza1-4ge|\
+	tianyi,tyfza1-2p5g-asic)
 		fit_do_upgrade "$1"
 		;;
 	*)
