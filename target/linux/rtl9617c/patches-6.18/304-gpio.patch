@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] gpio: add Realtek Taurus GPIO controller driver
+
+Hook the Taurus GPIO controller driver, provided via files-6.18,
+into the gpio subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/gpio/Kconfig b/drivers/gpio/Kconfig
 @@ -640,6 +640,13 @@
  	  Say yes here to support GPIO functionality and GPIO interrupt on

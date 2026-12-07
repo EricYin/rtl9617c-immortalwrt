@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] arm64: add Realtek Taurus SoC platform
+
+Add the ARCH_REALTEK_TAURUS platform option for the Realtek Taurus
+family of Cortex-A55 PON gateway SoCs such as the RTL9617C.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/arch/arm64/Kconfig.platforms b/arch/arm64/Kconfig.platforms
 @@ -326,6 +326,19 @@
  	  This enables support for the ARMv8 based Realtek chipsets,

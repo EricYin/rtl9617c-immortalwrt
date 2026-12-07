@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] net: skbuff: add RTL9617C bridge frame skb extension
+
+Add a CONFIG_RTL9617C_SKB_EXT skb extension carrying the RTL9617C
+bridge frame metadata attached by the FE hardware bridge.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
 index a14d7c90a..339193070 100644
 --- a/include/linux/skbuff.h

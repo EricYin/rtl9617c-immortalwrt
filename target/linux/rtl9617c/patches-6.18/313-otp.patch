@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] nvmem: add Realtek Taurus OTP controller driver
+
+Hook the Taurus OTP nvmem driver, provided via files-6.18, into the
+nvmem subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/nvmem/Kconfig b/drivers/nvmem/Kconfig
 @@ -474,4 +474,11 @@
  	  This driver can also be built as a module. If so, the module

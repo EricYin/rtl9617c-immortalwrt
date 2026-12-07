@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] watchdog: add Realtek Taurus watchdog driver
+
+Hook the Taurus watchdog driver, provided via files-6.18, into the
+watchdog subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
 @@ -1076,6 +1076,13 @@
  

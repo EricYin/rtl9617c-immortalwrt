@@ -1,3 +1,11 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: mdio: add Realtek Taurus MDIO bus controller driver
+
+Hook the Taurus MDIO bus controller driver, provided via files-6.18,
+into the mdio subsystem.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+
 diff --git a/drivers/net/mdio/Kconfig b/drivers/net/mdio/Kconfig
 @@ -170,6 +170,16 @@
  	  This driver supports the MDIO interface found in the Realtek

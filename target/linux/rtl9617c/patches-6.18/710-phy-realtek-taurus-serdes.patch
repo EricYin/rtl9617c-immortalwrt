@@ -1,3 +1,11 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] phy: realtek: add Taurus Ethernet SerDes PHY driver
+
+Hook the Taurus Ethernet SerDes PHY driver, provided via files-6.18,
+into the realtek PHY subsystem.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+
 diff --git a/drivers/phy/realtek/Kconfig b/drivers/phy/realtek/Kconfig
 @@ -29,4 +29,22 @@
  	  DWC3 USB IP. This driver will do the PHY initialization

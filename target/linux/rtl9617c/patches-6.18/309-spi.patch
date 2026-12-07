@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] spi: add Realtek Taurus QSPI controller driver
+
+Hook the Taurus QSPI controller driver, provided via files-6.18,
+into the spi subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/spi/Kconfig b/drivers/spi/Kconfig
 @@ -25,6 +25,13 @@
  

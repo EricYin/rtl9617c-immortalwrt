@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] irqchip: add Realtek Taurus peripheral interrupt controller
+
+Hook the Taurus peripheral interrupt controller driver, provided via
+files-6.18, into the irqchip subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
 @@ -823,4 +823,11 @@
  	  chained controller, routing all interrupt source in P-Chip to

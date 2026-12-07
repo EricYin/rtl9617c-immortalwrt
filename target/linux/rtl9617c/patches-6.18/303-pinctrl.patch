@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] pinctrl: add Realtek Taurus pin controller driver
+
+Hook the Taurus pin controller driver, provided via files-6.18,
+into the pinctrl subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/pinctrl/realtek/Kconfig b/drivers/pinctrl/realtek/Kconfig
 @@ -4,6 +4,13 @@
  	tristate "Realtek DHC core pin controller driver"

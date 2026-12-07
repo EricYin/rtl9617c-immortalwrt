@@ -1,3 +1,12 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: phy: realtek: add RTL8221B HiSGMII mode support
+
+Add RTL8221B HiSGMII mode support to the realtek PHY driver, loading
+the PHY patch from firmware when the PHY node carries the
+"realtek,hisgmii" property; source provided via files-6.18.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+
 diff --git a/drivers/net/phy/realtek/Kconfig b/drivers/net/phy/realtek/Kconfig
 index 23d453c..1463242 100644
 --- a/drivers/net/phy/realtek/Kconfig

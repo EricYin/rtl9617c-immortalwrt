@@ -1,3 +1,11 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: phy: add Realtek RTL9617C internal GPHY driver
+
+Hook the RTL9617C internal quad Gigabit PHY driver, provided via
+files-6.18, into the phy subsystem.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+
 --- a/drivers/net/phy/Kconfig
 +++ b/drivers/net/phy/Kconfig
 @@ -542,6 +542,13 @@ config XILINX_GMII2RGMII

@@ -1,3 +1,11 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: ethernet: realtek: add RTL9617C FE/NI/PON drivers
+
+Add the NET_VENDOR_REALTEK rtl9617c subdirectory glue for the FE/NI
+and PON drivers provided via files-6.18.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+
 diff --git a/drivers/net/ethernet/realtek/Kconfig b/drivers/net/ethernet/realtek/Kconfig
 index 272c83bfd..0abe3aa94 100644
 --- a/drivers/net/ethernet/realtek/Kconfig

@@ -1,134 +1,26 @@
---- a/include/linux/netdevice.h
-+++ b/include/linux/netdevice.h
-@@ -879,6 +879,43 @@ enum net_device_path_type {
- 	DEV_PATH_DSA,
- 	DEV_PATH_MTK_WDMA,
- 	DEV_PATH_IEEE80211,
-+	DEV_PATH_PPP_TUNNEL,
-+};
-+
-+#define NETDEV_PPP_TUN_F_SEQ	BIT(0)
-+#define NETDEV_PPP_TUN_F_ACK	BIT(1)
-+#define NETDEV_PPP_TUN_OPT_TYPE	0x880b
-+
-+struct net_device_ppp_tunnel_opts {
-+	u8 proto;
-+	u8 ppp_len;
-+	u8 flags;
-+	u8 reserved;
-+	__be16 tid;
-+	__be16 sid;
-+	__be16 peer_tid;
-+	__be16 peer_sid;
-+	__be32 gre_seq;
-+	__be32 gre_ack;
-+};
-+
-+struct net_device_ppp_tunnel {
-+	struct net_device_ppp_tunnel_opts opts;
-+	u8 addr_family;
-+	u8 h_dest[ETH_ALEN];
-+	u8 pad;
-+	__be16 sport;
-+	__be16 dport;
-+	union {
-+		struct {
-+			__be32 saddr;
-+			__be32 daddr;
-+		} ipv4;
-+		struct {
-+			__be32 saddr[4];
-+			__be32 daddr[4];
-+		} ipv6;
-+	};
- };
- 
- struct net_device_path {
-@@ -911,6 +939,7 @@ struct net_device_path {
- 			u8 bss;
- 			u8 amsdu;
- 		} mtk_wdma;
-+		struct net_device_ppp_tunnel ppp_tunnel;
- 	};
- };
- 
---- a/include/net/netfilter/nf_flow_table.h
-+++ b/include/net/netfilter/nf_flow_table.h
-@@ -8,6 +8,7 @@
- #include <linux/rcupdate.h>
- #include <linux/netfilter.h>
- #include <linux/netfilter/nf_conntrack_tuple_common.h>
-+#include <net/ip_tunnels.h>
- #include <net/flow_offload.h>
- #include <net/dst.h>
- #include <linux/if_pppox.h>
-@@ -37,6 +38,8 @@ struct nf_flow_key {
- 	};
- 	struct flow_dissector_key_tcp			tcp;
- 	struct flow_dissector_key_ports			tp;
-+	struct flow_dissector_key_ports			enc_tp;
-+	struct flow_dissector_key_enc_opts		enc_opts;
- } __aligned(BITS_PER_LONG / 8); /* Ensure that we can do comparisons as longs. */
- 
- struct nf_flow_match {
-@@ -48,6 +51,8 @@ struct nf_flow_match {
- struct nf_flow_rule {
- 	struct nf_flow_match	match;
- 	struct flow_rule	*rule;
-+	u8			ppp_encap_tun[sizeof(struct ip_tunnel_info) + sizeof(struct net_device_ppp_tunnel_opts)]
-+				__aligned(__alignof__(struct ip_tunnel_info));
- };
- 
- struct nf_flowtable_type {
-@@ -134,13 +139,14 @@ struct flow_offload_tuple {
- 	/* All members above are keys for lookups, see flow_offload_hash(). */
- 	struct { }			__hash;
- 
--	u8				dir:2,
-+	u16				dir:2,
- 					xmit_type:3,
- 					encap_num:2,
- 					bridge_path:1,
- 					bridge_vlan:1,
- 					port_vlans:2,
--					in_vlan_ingress:2;
-+					in_vlan_ingress:2,
-+					has_ppp_tun:1;
- 	u16				mtu;
- 	union {
- 		struct {
-@@ -158,6 +164,7 @@ struct flow_offload_tuple {
- 			u32		iifidx;
- 		} tc;
- 	};
-+	struct net_device_ppp_tunnel	ppp_tun;
- };
- 
- struct flow_offload_tuple_rhash {
-@@ -214,6 +221,8 @@ struct nf_flow_route {
- 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
- 			u8			num_encaps:2,
- 						ingress_vlans:2;
-+			bool			has_ppp_tun;
-+			struct net_device_ppp_tunnel ppp_tun;
- 		} in;
- 		struct {
- 			u32			ifindex;
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] netfilter: flowtable: add L2TPv2/PPTP tunnel offload support
+
+Allow L2TPv2 and PPTP flows to be pushed to hardware offload,
+required by the RTL9617C hardware flow offload path.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 --- a/drivers/net/ppp/ppp_generic.c
 +++ b/drivers/net/ppp/ppp_generic.c
-@@ -1604,6 +1604,12 @@ static int ppp_fill_forward_path(struct
- 	struct channel *pch;
- 
+@@ -1606,6 +1606,12 @@
  	if (ppp->flags & SC_MULTILINK)
-+		return -EOPNOTSUPP;
-+
+ 		return -EOPNOTSUPP;
+ 
 +	if ((ppp->flags & (SC_CCP_UP | SC_MUST_COMP | SC_LOOP_TRAFFIC)) ||
 +	    (ppp->vj && (ppp->flags & SC_COMP_TCP)) ||
 +	    ((ppp->xstate & SC_COMP_RUN) && ppp->xc_state) ||
 +	    ((ppp->rstate & SC_DECOMP_RUN) && ppp->rc_state))
- 		return -EOPNOTSUPP;
- 
++		return -EOPNOTSUPP;
++
  	pch = list_first_or_null_rcu(&ppp->channels, struct channel, clist);
+ 	if (!pch)
+ 		return -ENODEV;
 --- a/drivers/net/ppp/pptp.c
 +++ b/drivers/net/ppp/pptp.c
 @@ -11,6 +11,7 @@
@@ -158,7 +50,7 @@
  
  #include <linux/uaccess.h>
  
-@@ -608,9 +614,97 @@ static int pptp_ppp_ioctl(struct ppp_cha
+@@ -608,9 +614,97 @@
  	return err;
  }
  
@@ -256,6 +148,122 @@
  };
  
  static struct proto pptp_sk_proto __read_mostly = {
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -879,6 +879,43 @@
+ 	DEV_PATH_DSA,
+ 	DEV_PATH_MTK_WDMA,
+ 	DEV_PATH_IEEE80211,
++	DEV_PATH_PPP_TUNNEL,
++};
++
++#define NETDEV_PPP_TUN_F_SEQ	BIT(0)
++#define NETDEV_PPP_TUN_F_ACK	BIT(1)
++#define NETDEV_PPP_TUN_OPT_TYPE	0x880b
++
++struct net_device_ppp_tunnel_opts {
++	u8 proto;
++	u8 ppp_len;
++	u8 flags;
++	u8 reserved;
++	__be16 tid;
++	__be16 sid;
++	__be16 peer_tid;
++	__be16 peer_sid;
++	__be32 gre_seq;
++	__be32 gre_ack;
++};
++
++struct net_device_ppp_tunnel {
++	struct net_device_ppp_tunnel_opts opts;
++	u8 addr_family;
++	u8 h_dest[ETH_ALEN];
++	u8 pad;
++	__be16 sport;
++	__be16 dport;
++	union {
++		struct {
++			__be32 saddr;
++			__be32 daddr;
++		} ipv4;
++		struct {
++			__be32 saddr[4];
++			__be32 daddr[4];
++		} ipv6;
++	};
+ };
+ 
+ struct net_device_path {
+@@ -911,6 +948,7 @@
+ 			u8 bss;
+ 			u8 amsdu;
+ 		} mtk_wdma;
++		struct net_device_ppp_tunnel ppp_tunnel;
+ 	};
+ };
+ 
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -8,6 +8,7 @@
+ #include <linux/rcupdate.h>
+ #include <linux/netfilter.h>
+ #include <linux/netfilter/nf_conntrack_tuple_common.h>
++#include <net/ip_tunnels.h>
+ #include <net/flow_offload.h>
+ #include <net/dst.h>
+ #include <linux/if_pppox.h>
+@@ -37,6 +38,8 @@
+ 	};
+ 	struct flow_dissector_key_tcp			tcp;
+ 	struct flow_dissector_key_ports			tp;
++	struct flow_dissector_key_ports			enc_tp;
++	struct flow_dissector_key_enc_opts		enc_opts;
+ } __aligned(BITS_PER_LONG / 8); /* Ensure that we can do comparisons as longs. */
+ 
+ struct nf_flow_match {
+@@ -48,6 +51,8 @@
+ struct nf_flow_rule {
+ 	struct nf_flow_match	match;
+ 	struct flow_rule	*rule;
++	u8			ppp_encap_tun[sizeof(struct ip_tunnel_info) + sizeof(struct net_device_ppp_tunnel_opts)]
++				__aligned(__alignof__(struct ip_tunnel_info));
+ };
+ 
+ struct nf_flowtable_type {
+@@ -134,13 +139,14 @@
+ 	/* All members above are keys for lookups, see flow_offload_hash(). */
+ 	struct { }			__hash;
+ 
+-	u8				dir:2,
++	u16				dir:2,
+ 					xmit_type:3,
+ 					encap_num:2,
+ 					bridge_path:1,
+ 					bridge_vlan:1,
+ 					port_vlans:2,
+-					in_vlan_ingress:2;
++					in_vlan_ingress:2,
++					has_ppp_tun:1;
+ 	u16				mtu;
+ 	union {
+ 		struct {
+@@ -158,6 +164,7 @@
+ 			u32		iifidx;
+ 		} tc;
+ 	};
++	struct net_device_ppp_tunnel	ppp_tun;
+ };
+ 
+ struct flow_offload_tuple_rhash {
+@@ -214,6 +221,8 @@
+ 			} encap[NF_FLOW_TABLE_ENCAP_MAX];
+ 			u8			num_encaps:2,
+ 						ingress_vlans:2;
++			bool			has_ppp_tun;
++			struct net_device_ppp_tunnel ppp_tun;
+ 		} in;
+ 		struct {
+ 			u32			ifindex;
 --- a/net/l2tp/l2tp_ppp.c
 +++ b/net/l2tp/l2tp_ppp.c
 @@ -68,6 +68,8 @@
@@ -279,7 +287,7 @@
  
  #include <asm/byteorder.h>
  #include <linux/atomic.h>
-@@ -123,8 +133,140 @@ struct pppol2tp_session {
+@@ -123,8 +130,140 @@
  
  static int pppol2tp_xmit(struct ppp_channel *chan, struct sk_buff *skb);
  
@@ -422,7 +430,7 @@
  static const struct proto_ops pppol2tp_ops;
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c
-@@ -119,6 +119,8 @@ static int flow_offload_fill_route(struc
+@@ -119,6 +119,8 @@
  		j++;
  	}
  	flow_tuple->encap_num = route->tuple[dir].in.num_encaps;
@@ -431,51 +439,57 @@
  
  	switch (route->tuple[dir].xmit_type) {
  	case FLOW_OFFLOAD_XMIT_DIRECT:
---- a/net/netfilter/nf_flow_table_path.c
-+++ b/net/netfilter/nf_flow_table_path.c
-@@ -95,6 +95,8 @@ struct nft_forward_info {
- 	u8 bridge_path:1,
- 	   bridge_vlan:1,
- 	   port_vlans:2;
-+	bool has_ppp_tun;
-+	struct net_device_ppp_tunnel ppp_tun;
- 	enum flow_offload_xmit_type xmit_type;
- };
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -449,6 +449,12 @@
+ 	if (!tuplehash)
+ 		return NF_ACCEPT;
  
-@@ -179,6 +181,17 @@ static int nft_dev_path_info(const struc
- 					    path->bridge.vlan_proto;
- 			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
- 			break;
-+		case DEV_PATH_PPP_TUNNEL:
-+			if (info->has_ppp_tun)
-+				return -1;
-+			info->has_ppp_tun = true;
-+			info->ppp_tun = path->ppp_tunnel;
-+			if (is_valid_ether_addr(path->ppp_tunnel.h_dest)) {
-+				memcpy(info->h_dest, path->ppp_tunnel.h_dest,
-+				       ETH_ALEN);
-+				info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
-+			}
-+			break;
- 		default:
- 			return -1;
- 		}
-@@ -241,6 +254,12 @@ static int nft_dev_forward_path(struct n
- 	route->tuple[!dir].in.num_encaps = info.num_encaps;
- 	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
- 
-+	if (info.has_ppp_tun && !nf_flowtable_hw_offload(&ft->data))
-+		return -1;
-+	route->tuple[!dir].in.has_ppp_tun = info.has_ppp_tun;
-+	if (info.has_ppp_tun)
-+		route->tuple[!dir].in.ppp_tun = info.ppp_tun;
++	dir = tuplehash->tuple.dir;
++	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
++	if (unlikely(tuplehash->tuple.has_ppp_tun ||
++		     flow->tuplehash[!dir].tuple.has_ppp_tun))
++		return NF_ACCEPT;
 +
- 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
- 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
- 		memcpy(route->tuple[dir].out.h_dest, info.h_dest, ETH_ALEN);
+ 	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb);
+ 	if (ret < 0)
+ 		return NF_DROP;
+@@ -463,9 +469,6 @@
+ 		return nf_flow_xmit_xfrm(skb, state, &rt->dst);
+ 	}
+ 
+-	dir = tuplehash->tuple.dir;
+-	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
+-
+ 	switch (tuplehash->tuple.xmit_type) {
+ 	case FLOW_OFFLOAD_XMIT_NEIGH:
+ 		rt = dst_rtable(tuplehash->tuple.dst_cache);
+@@ -757,6 +760,12 @@
+ 	if (tuplehash == NULL)
+ 		return NF_ACCEPT;
+ 
++	dir = tuplehash->tuple.dir;
++	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
++	if (unlikely(tuplehash->tuple.has_ppp_tun ||
++		     flow->tuplehash[!dir].tuple.has_ppp_tun))
++		return NF_ACCEPT;
++
+ 	ret = nf_flow_offload_ipv6_forward(&ctx, flow_table, tuplehash, skb);
+ 	if (ret < 0)
+ 		return NF_DROP;
+@@ -771,9 +780,6 @@
+ 		return nf_flow_xmit_xfrm(skb, state, &rt->dst);
+ 	}
+ 
+-	dir = tuplehash->tuple.dir;
+-	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
+-
+ 	switch (tuplehash->tuple.xmit_type) {
+ 	case FLOW_OFFLOAD_XMIT_NEIGH:
+ 		rt = dst_rt6_info(tuplehash->tuple.dst_cache);
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -113,6 +113,59 @@ static int nf_flow_rule_match(struct nf_
+@@ -113,6 +113,59 @@
  		nf_flow_rule_lwt_match(match, tun_info);
  	}
  
@@ -535,7 +549,7 @@
  	if (tuple->xmit_type == FLOW_OFFLOAD_XMIT_TC)
  		key->meta.ingress_ifindex = tuple->tc.iifidx;
  	else
-@@ -176,8 +229,13 @@ static int nf_flow_rule_match(struct nf_
+@@ -176,8 +229,13 @@
  			continue;
  		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_PPPOE, pppoe);
  		key->pppoe.session_id = htons(tuple->encap[i].id);
@@ -551,7 +565,7 @@
  		key->pppoe.type = htons(ETH_P_PPP_SES);
  		mask->pppoe.session_id = 0xffff;
  		mask->pppoe.ppp_proto = 0xffff;
-@@ -641,15 +696,51 @@ static int flow_offload_port_dnat(struct
+@@ -641,15 +699,51 @@
  	return 0;
  }
  
@@ -604,7 +618,7 @@
  	if (this_tuple->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT)
  		return 0;
  
-@@ -674,10 +762,18 @@ static int flow_offload_decap_tunnel(con
+@@ -674,10 +768,18 @@
  				     enum flow_offload_tuple_dir dir,
  				     struct nf_flow_rule *flow_rule)
  {
@@ -624,7 +638,7 @@
  	other_tuple = &flow->tuplehash[!dir].tuple;
  	if (other_tuple->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT)
  		return 0;
-@@ -1007,15 +1103,23 @@ static void flow_offload_work_add(struct
+@@ -1007,12 +1109,20 @@
  	int err;
  
  	err = nf_flow_offload_alloc(offload, flow_rule);
@@ -647,54 +661,54 @@
  
  	set_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
  
- out:
- 	nf_flow_offload_destroy(flow_rule);
- }
---- a/net/netfilter/nf_flow_table_ip.c
-+++ b/net/netfilter/nf_flow_table_ip.c
-@@ -449,6 +449,12 @@ nf_flow_offload_ip_hook(void *priv, stru
- 	if (!tuplehash)
- 		return NF_ACCEPT;
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -95,6 +95,8 @@
+ 	u8 bridge_path:1,
+ 	   bridge_vlan:1,
+ 	   port_vlans:2;
++	bool has_ppp_tun;
++	struct net_device_ppp_tunnel ppp_tun;
+ 	enum flow_offload_xmit_type xmit_type;
+ };
  
-+	dir = tuplehash->tuple.dir;
-+	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
-+	if (unlikely(tuplehash->tuple.has_ppp_tun ||
-+		     flow->tuplehash[!dir].tuple.has_ppp_tun))
-+		return NF_ACCEPT;
+@@ -179,6 +181,17 @@
+ 					    path->bridge.vlan_proto;
+ 			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
+ 			break;
++		case DEV_PATH_PPP_TUNNEL:
++			if (info->has_ppp_tun)
++				return -1;
++			info->has_ppp_tun = true;
++			info->ppp_tun = path->ppp_tunnel;
++			if (is_valid_ether_addr(path->ppp_tunnel.h_dest)) {
++				memcpy(info->h_dest, path->ppp_tunnel.h_dest,
++				       ETH_ALEN);
++				info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
++			}
++			break;
+ 		default:
+ 			return -1;
+ 		}
+@@ -230,6 +243,11 @@
+ 	if (!nft_flowtable_find_dev(info.indev, ft))
+ 		return -ENOENT;
+ 
++	if (info.has_ppp_tun &&
++	    (!nf_flowtable_hw_offload(&ft->data) || !info.indev ||
++	     !nft_flowtable_find_dev(info.indev, ft)))
++		return -ENOENT;
 +
- 	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb);
- 	if (ret < 0)
- 		return NF_DROP;
-@@ -463,9 +469,6 @@ nf_flow_offload_ip_hook(void *priv, stru
- 		return nf_flow_xmit_xfrm(skb, state, &rt->dst);
+ 	if (info.outdev)
+ 		route->tuple[dir].out.ifindex = info.outdev->ifindex;
+ 
+@@ -240,6 +258,9 @@
  	}
+ 	route->tuple[!dir].in.num_encaps = info.num_encaps;
+ 	route->tuple[!dir].in.ingress_vlans = info.ingress_vlans;
++	route->tuple[!dir].in.has_ppp_tun = info.has_ppp_tun;
++	if (info.has_ppp_tun)
++		route->tuple[!dir].in.ppp_tun = info.ppp_tun;
  
--	dir = tuplehash->tuple.dir;
--	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
--
- 	switch (tuplehash->tuple.xmit_type) {
- 	case FLOW_OFFLOAD_XMIT_NEIGH:
- 		rt = dst_rtable(tuplehash->tuple.dst_cache);
-@@ -757,6 +760,12 @@ nf_flow_offload_ipv6_hook(void *priv, st
- 	if (tuplehash == NULL)
- 		return NF_ACCEPT;
- 
-+	dir = tuplehash->tuple.dir;
-+	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
-+	if (unlikely(tuplehash->tuple.has_ppp_tun ||
-+		     flow->tuplehash[!dir].tuple.has_ppp_tun))
-+		return NF_ACCEPT;
-+
- 	ret = nf_flow_offload_ipv6_forward(&ctx, flow_table, tuplehash, skb);
- 	if (ret < 0)
- 		return NF_DROP;
-@@ -771,9 +780,6 @@ nf_flow_offload_ipv6_hook(void *priv, st
- 		return nf_flow_xmit_xfrm(skb, state, &rt->dst);
- 	}
- 
--	dir = tuplehash->tuple.dir;
--	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
--
- 	switch (tuplehash->tuple.xmit_type) {
- 	case FLOW_OFFLOAD_XMIT_NEIGH:
- 		rt = dst_rt6_info(tuplehash->tuple.dst_cache);
+ 	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
+ 		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);

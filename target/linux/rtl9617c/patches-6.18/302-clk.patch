@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] clk: add Realtek Taurus clock controller driver
+
+Add the Kconfig and Makefile glue for the Taurus clock controller
+driver provided via files-6.18.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/clk/Kconfig b/drivers/clk/Kconfig
 index 3a1611008..2f2cacf87 100644
 --- a/drivers/clk/Kconfig

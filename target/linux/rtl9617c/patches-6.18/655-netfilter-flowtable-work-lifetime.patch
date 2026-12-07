@@ -1,4 +1,4 @@
-From: Antigravity <dev@rtl9617c>
+From: lyq1996 <lyq123233@163.com>
 Subject: [PATCH] netfilter: serialize flowtable work admission and retirement
 
 Do not queue new hardware offload work once hardware deletion has started,
@@ -17,6 +17,8 @@ nf_flow_offload_gc_step().  Before unlinking and RCU-freeing a dead flow,
 atomically claim NF_FLOW_PENDING and leave it set through retirement so
 neither a late submitter nor a concurrent GC pass can race with
 flow_offload_del().
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
 ---
 --- a/net/netfilter/nf_flow_table_core.c
 +++ b/net/netfilter/nf_flow_table_core.c

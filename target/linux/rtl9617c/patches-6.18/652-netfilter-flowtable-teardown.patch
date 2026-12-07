@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] netfilter: flowtable: tear down flows bound to a netdevice
+
+Also tear down route type flows whose dst cache or direct xmit
+output device matches a device being unregistered or disappearing.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/net/netfilter/nf_flow_table_core.c b/net/netfilter/nf_flow_table_core.c
 index 49fdba34c..6e797d605 100644
 --- a/net/netfilter/nf_flow_table_core.c

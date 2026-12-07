@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] reset: add Realtek Taurus reset controller driver
+
+Hook the Taurus reset controller driver, provided via files-6.18,
+into the reset subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/reset/Kconfig b/drivers/reset/Kconfig
 @@ -259,6 +259,12 @@
  	  This driver uses SCMI Message Protocol to interact with the

@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] i2c: add Realtek Taurus I2C controller driver
+
+Hook the Taurus I2C controller driver, provided via files-6.18,
+into the i2c subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
 @@ -1103,6 +1103,13 @@
  	  This driver can also be built as a module. If so, the module will

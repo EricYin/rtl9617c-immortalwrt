@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] usb: phy: add Realtek Taurus USB2/USB3 PHY drivers
+
+Hook the Taurus USB2 and USB3 PHY drivers, provided via files-6.18,
+into the USB PHY subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/usb/phy/Kconfig b/drivers/usb/phy/Kconfig
 @@ -160,4 +160,18 @@
  	  Provides read/write operations to the ULPI phy register set for

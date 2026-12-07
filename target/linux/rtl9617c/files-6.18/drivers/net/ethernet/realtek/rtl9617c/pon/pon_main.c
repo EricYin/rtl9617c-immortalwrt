@@ -9,6 +9,7 @@
 #include <linux/io.h>
 #include <linux/i2c.h>
 #include <linux/etherdevice.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
@@ -381,9 +382,30 @@ static int rtl9617c_pon_probe(struct platform_device *pdev)
 	mutex_init(&pon->lock);
 	mutex_init(&pon->control_lock);
 	rtl_pon_serdes_init_work(pon);
-	pon->control = devm_platform_ioremap_resource(pdev, 1);
-	if (IS_ERR(pon->control))
-		return PTR_ERR(pon->control);
+	{
+		struct resource *ctrl_res;
+
+		ctrl_res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		if (!ctrl_res)
+			return -EINVAL;
+		if (((ctrl_res->start >> 32) == 0 || (ctrl_res->start >> 32) == 4) &&
+		    (ctrl_res->start & 0xffffffffULL) >= 0xf4320000ULL &&
+		    (ctrl_res->start & 0xffffffffULL) < 0xf4321000ULL) {
+			struct regmap *glb;
+
+			glb = syscon_regmap_lookup_by_compatible("realtek,taurus-soc");
+			if (!IS_ERR(glb)) {
+				pon->glb = glb;
+				pon->control_off = (u32)((ctrl_res->start & 0xffffffffULL) -
+							 0xf4320000ULL);
+			}
+		}
+		if (!pon->glb) {
+			pon->control = devm_platform_ioremap_resource(pdev, 1);
+			if (IS_ERR(pon->control))
+				return PTR_ERR(pon->control);
+		}
+	}
 	pon->mac = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(pon->mac))
 		return PTR_ERR(pon->mac);
@@ -429,7 +451,8 @@ static int rtl9617c_pon_probe(struct platform_device *pdev)
 			return ret;
 	}
 	platform_set_drvdata(pdev, pon);
-	dev_info(dev, "native PON MAC binding: global control=%08x\n", readl(pon->control));
+	dev_info(dev, "native PON MAC binding: global control=%08x\n",
+		 rtl_pon_ctrl_read(pon));
 	ret = rtl_pon_oam_init(pon);
 	if (ret)
 		goto err_mpcp;

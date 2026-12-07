@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] serial: add Realtek Taurus UART controller driver
+
+Hook the Taurus UART controller driver, provided via files-6.18,
+into the serial subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
 @@ -1486,6 +1486,21 @@
  	  Say 'Y' here if you wish to use the RDA8810PL UART as the system

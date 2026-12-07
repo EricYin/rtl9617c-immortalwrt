@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] soc: add Realtek Taurus SoC identification, spare registers and VSFC drivers
+
+Add the Kconfig and Makefile glue for the Taurus SoC identification,
+spare register and VSFC drivers provided via files-6.18.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/soc/Kconfig b/drivers/soc/Kconfig
 @@ -21,6 +21,7 @@
  source "drivers/soc/pxa/Kconfig"

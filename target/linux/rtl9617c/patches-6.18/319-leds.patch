@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] leds: add Realtek Taurus serial LED controller driver
+
+Hook the Taurus serial LED controller driver, provided via
+files-6.18, into the leds subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
 @@ -1034,4 +1034,10 @@
  comment "Simatic LED drivers"

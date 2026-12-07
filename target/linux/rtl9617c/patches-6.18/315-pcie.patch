@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] PCI: dwc: add Realtek Taurus PCIe host controller driver
+
+Hook the Taurus DesignWare based PCIe host controller driver,
+provided via files-6.18, into the PCI subsystem.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
 @@ -366,6 +366,13 @@
  	  Enables support for the DesignWare PCIe controller in the

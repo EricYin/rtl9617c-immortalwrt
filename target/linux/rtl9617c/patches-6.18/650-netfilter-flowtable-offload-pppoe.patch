@@ -1,3 +1,11 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] netfilter: flowtable: add PPPoE hardware offload support
+
+Allow PPPoE flows to be pushed to hardware offload, required by the
+RTL9617C hardware flow offload path.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/include/net/flow_offload.h b/include/net/flow_offload.h
 index 596ab9791..892642c28 100644
 --- a/include/net/flow_offload.h

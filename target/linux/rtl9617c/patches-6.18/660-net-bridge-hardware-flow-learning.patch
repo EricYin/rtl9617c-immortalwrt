@@ -1,3 +1,12 @@
+From: lyq1996 <lyq123233@163.com>
+Subject: [PATCH] net: bridge: add br_fdb_refresh_offload() for hardware flow learning
+
+Export br_fdb_refresh_offload() so an offload driver driving hardware
+flow learning can refresh FDB used/updated timestamps of entries
+learned in hardware.
+
+Signed-off-by: lyq1996 <lyq123233@163.com>
+
 diff --git a/include/linux/if_bridge.h b/include/linux/if_bridge.h
 index 3daa3f6b9..e1e2cb202 100644
 --- a/include/linux/if_bridge.h
