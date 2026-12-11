@@ -739,7 +739,7 @@
  	default:
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/wfo.c
-@@ -0,0 +1,1968 @@
+@@ -0,0 +1,1971 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Minimal-invasive runtime registration interface and mac80211/rtw89 ABI
@@ -758,6 +758,9 @@
 +#include <net/mac80211.h>
 +
 +#include <linux/rtl9617c-wfo.h>
++#if !defined(RTL9617C_WFO_ABI_VERSION) || RTL9617C_WFO_ABI_VERSION < 0x00010001U
++#error "<linux/rtl9617c-wfo.h> is older than WFO ABI 0x00010001; refresh kernel build tree (make target/linux/clean && make target/linux/compile) or sync target/linux/rtl9617c/files-6.18/include/linux/rtl9617c-wfo.h"
++#endif
 +
 +#include "chan.h"
 +#include "core.h"
