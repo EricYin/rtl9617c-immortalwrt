@@ -14,6 +14,7 @@ Native Linux 6.18 OpenWrt / ImmortalWrt target support for the Realtek RTL9617C 
 | `tianyi_tyfza1_2p5g_asic` | Tianyi TYFZA1 2.5G ASIC | 1× 2.5G + 3× GE, 10G PON | RTL8852CE + RTL8192XBE (WFO) | PEF31001 FXS + UMM1001M FTTR ASIC |
 | `tianyi_tyfza1_4ge` | Tianyi TYFZA1 4GE | 4× GE, 10G PON | RTL8852CE + RTL8192XBE (WFO) | PEF31001 FXS + Pango 2.5G FTTR FPGA |
 | `tianyi_tyfza1_4ge_asic` | Tianyi TYFZA1 4GE ASIC | 4× GE, 10G PON | RTL8852CE + RTL8192XBE (WFO) | PEF31001 FXS + UMM1001M FTTR ASIC |
+| `tianyi_tyfca1_2p5g` | Tianyi TYFCA1 2.5G (RTL9607DM) | 1× 2.5G + 3× GE, GPON/EPON | RTL8852CE + RTL8192XBE (WFO) | — |
 
 ## Architecture Overview
 
